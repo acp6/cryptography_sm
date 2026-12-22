@@ -266,6 +266,7 @@ class TestChaCha20Poly1305:
         buf = bytearray(len(pt))
         with pytest.raises(InvalidTag):
             chacha.decrypt_into(nonce, bytes(corrupted_ct), ad, buf)
+        assert buf == bytearray(len(pt))
 
     @pytest.mark.parametrize("offset", [0, 1, 12, 16])
     def test_encrypt_into_overlapping_buffer(self, offset):
@@ -402,13 +403,29 @@ class TestAESCCM:
         key = AESCCM.generate_key(128)
         aesccm = AESCCM(key)
         pt = b"encrypt me" * 6600
-        # pt can be no more than 65536 bytes when nonce is 13 bytes
+        # pt can be no more than 65535 bytes when nonce is 13 bytes
         nonce = os.urandom(13)
         with pytest.raises(ValueError):
             aesccm.encrypt(nonce, pt, None)
 
         with pytest.raises(ValueError):
             aesccm.decrypt(nonce, pt, None)
+
+    def test_data_longest_encodable_length(self):
+        key = AESCCM.generate_key(128)
+        aesccm = AESCCM(key)
+        # A 13 byte nonce leaves a 2 octet length field in B_0, so the
+        # longest message that can be encoded is 2 ** 16 - 1 bytes.
+        nonce = os.urandom(13)
+        pt = b"\x00" * (2**16 - 1)
+        ct = aesccm.encrypt(nonce, pt, None)
+        assert aesccm.decrypt(nonce, ct, None) == pt
+
+        with pytest.raises(ValueError, match="Data too long for nonce"):
+            aesccm.encrypt(nonce, pt + b"\x00", None)
+
+        with pytest.raises(ValueError, match="Data too long for nonce"):
+            aesccm.decrypt(nonce, ct + b"\x00", None)
 
     @pytest.mark.parametrize(
         ("nonce", "data", "associated_data"),
@@ -545,6 +562,7 @@ class TestAESCCM:
         buf = bytearray(len(pt))
         with pytest.raises(InvalidTag):
             aesccm.decrypt_into(nonce, bytes(corrupted_ct), ad, buf)
+        assert buf == bytearray(len(pt))
 
     def test_decrypt_into_nonce_too_long(self):
         key = AESCCM.generate_key(128)
@@ -777,6 +795,7 @@ class TestAESGCM:
         buf = bytearray(len(pt))
         with pytest.raises(InvalidTag):
             aesgcm.decrypt_into(nonce, bytes(corrupted_ct), ad, buf)
+        assert buf == bytearray(len(pt))
 
     @pytest.mark.parametrize("offset", [0, 12])
     def test_encrypt_into_overlapping_buffer(self, offset):
@@ -1063,6 +1082,7 @@ class TestAESOCB3:
         buf = bytearray(len(pt))
         with pytest.raises(InvalidTag):
             aesocb3.decrypt_into(nonce, bytes(corrupted_ct), ad, buf)
+        assert buf == bytearray(len(pt))
 
     def test_decrypt_into_data_too_short(self):
         key = AESOCB3.generate_key(128)
@@ -1294,6 +1314,7 @@ class TestAESSIV:
         buf = bytearray(len(pt))
         with pytest.raises(InvalidTag):
             aessiv.decrypt_into(bytes(corrupted_ct), ad, buf)
+        assert buf == bytearray(len(pt))
 
     @pytest.mark.parametrize("offset", [0, 16])
     def test_encrypt_into_overlapping_buffer(self, offset):
@@ -1580,6 +1601,7 @@ class TestAESGCMSIV:
         buf = bytearray(len(pt))
         with pytest.raises(InvalidTag):
             aesgcmsiv.decrypt_into(nonce, bytes(corrupted_ct), ad, buf)
+        assert buf == bytearray(len(pt))
 
     def test_decrypt_into_data_too_short(self):
         key = AESGCMSIV.generate_key(256)

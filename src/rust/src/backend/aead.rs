@@ -412,8 +412,13 @@ impl EvpCipherAead {
             ciphertext_data.len() + aad_len,
             || -> CryptographyResult<()> {
                 Self::process_aad(&mut ctx, &aad)?;
-                Self::process_data(&mut ctx, ciphertext_data, buf, is_ccm)
-                    .map_err(|_| exceptions::InvalidTag::new_err(()))?;
+                if Self::process_data(&mut ctx, ciphertext_data, buf, is_ccm).is_err() {
+                    // OpenSSL writes the plaintext before it checks the tag,
+                    // so don't leave unauthenticated data in the caller's
+                    // buffer.
+                    buf.fill(0);
+                    return Err(exceptions::InvalidTag::new_err(()).into());
+                }
                 Ok(())
             },
         )?;
@@ -483,15 +488,24 @@ impl EvpAead {
             b""
         };
 
-        self.ctx
+        if self
+            .ctx
             .decrypt(ciphertext, nonce.unwrap_or(b""), ad, buf)
-            .map_err(|_| exceptions::InvalidTag::new_err(()))?;
+            .is_err()
+        {
+            // EVP_AEAD_CTX_open already clears the output on failure, but
+            // don't rely on that.
+            buf.fill(0);
+            return Err(exceptions::InvalidTag::new_err(()).into());
+        }
 
         Ok(())
     }
 }
 
+// NO-COVERAGE-START
 #[pyo3::pyclass(frozen, module = "cryptography.hazmat.bindings._rust.openssl.aead")]
+// NO-COVERAGE-END
 pub(crate) struct ChaCha20Poly1305 {
     #[cfg(any(CRYPTOGRAPHY_IS_BORINGSSL, CRYPTOGRAPHY_IS_AWSLC))]
     ctx: EvpAead,
@@ -1182,9 +1196,11 @@ impl AesCcm {
         // check_length requires that the length be 2 ** 31 - 1 or smaller.
         check_length(data_bytes)?;
         // For information about computing this, see
-        // https://tools.ietf.org/html/rfc3610#section-2.1
+        // https://tools.ietf.org/html/rfc3610#section-2.1. The length is
+        // encoded in an `l_val` octet field, so the longest message that
+        // can be represented is `2**(8 * l_val) - 1` bytes.
         let l_val = 15 - nonce_bytes.len();
-        let max_length = 1usize.checked_shl(8 * l_val as u32);
+        let max_length = 1usize.checked_shl(8 * l_val as u32).map(|v| v - 1);
         // If `max_length` overflowed, then it's not possible for data to be
         // longer than it.
         if max_length.map(|v| v < data_bytes.len()).unwrap_or(false) {
@@ -1263,9 +1279,11 @@ impl AesCcm {
         }
 
         // For information about computing this, see
-        // https://tools.ietf.org/html/rfc3610#section-2.1
+        // https://tools.ietf.org/html/rfc3610#section-2.1. The length is
+        // encoded in an `l_val` octet field, so the longest message that
+        // can be represented is `2**(8 * l_val) - 1` bytes.
         let l_val = 15 - nonce_bytes.len();
-        let max_length = 1usize.checked_shl(8 * l_val as u32);
+        let max_length = 1usize.checked_shl(8 * l_val as u32).map(|v| v - 1);
         // If `max_length` overflowed, then it's not possible for data to be
         // longer than it.
         let expected_len = data_bytes.len() - self.tag_length;

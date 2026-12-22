@@ -176,6 +176,22 @@ class TestDERSerialization:
             assert isinstance(key, dsa.DSAPrivateKey)
         _check_dsa_private_numbers(key.private_numbers())
 
+    def test_load_der_dsa_private_key_oversized_modulus(self):
+        # A DSA key whose modulus exceeds the 4096-bit limit must be
+        # rejected before the public key is computed with a modular
+        # exponentiation over the unvalidated parameters (#16034).
+        # The vector is a PKCS#8 key with a 4104-bit modulus.
+        with pytest.raises(ValueError):
+            load_vectors_from_file(
+                os.path.join(
+                    "asymmetric",
+                    "DER_Serialization",
+                    "dsa-oversized-pkcs8.der",
+                ),
+                lambda derfile: load_der_private_key(derfile.read(), None),
+                mode="rb",
+            )
+
     @pytest.mark.parametrize(
         "key_path", [["DER_Serialization", "enc-rsa-pkcs8.der"]]
     )
@@ -579,6 +595,30 @@ class TestDERSerialization:
         with pytest.raises(ValueError):
             load_der_private_key(data, password=None)
 
+    @pytest.mark.parametrize(
+        ("name", "supported"),
+        [
+            ("ed25519", lambda backend: backend.ed25519_supported()),
+            ("ed448", lambda backend: backend.ed448_supported()),
+            ("x25519", lambda backend: backend.x25519_supported()),
+            ("x448", lambda backend: backend.x448_supported()),
+        ],
+    )
+    def test_load_pkcs8_private_key_invalid_key_length(
+        self, name, supported, backend
+    ):
+        if not supported(backend):
+            pytest.skip(f"{name} is not supported by this backend")
+        data = load_vectors_from_file(
+            os.path.join(
+                "asymmetric", "PKCS8", f"{name}-invalid-key-length.pem"
+            ),
+            lambda f: f.read(),
+            mode="rb",
+        )
+        with pytest.raises(ValueError):
+            load_pem_private_key(data, password=None)
+
     def test_load_pkcs8_private_key_unknown_oid(self):
         data = load_vectors_from_file(
             os.path.join("asymmetric", "PKCS8", "unknown-oid.der"),
@@ -629,6 +669,17 @@ class TestDERSerialization:
         data = load_vectors_from_file(
             os.path.join(
                 "asymmetric", "PKCS8", "enc-rsa-pkcs8-pbkdf2-0iter.pem"
+            ),
+            lambda f: f.read(),
+            mode="rb",
+        )
+        with pytest.raises(ValueError):
+            load_pem_private_key(data, password=b"baz")
+
+    def test_load_pkcs8_private_key_pbkdf2_iterations_too_large(self):
+        data = load_vectors_from_file(
+            os.path.join(
+                "asymmetric", "PKCS8", "enc-rsa-pkcs8-pbkdf2-2pow31iter.pem"
             ),
             lambda f: f.read(),
             mode="rb",
@@ -1472,6 +1523,19 @@ class TestPEMSerialization:
         with pytest.raises(ValueError):
             load_pem_private_key(data, password=None)
 
+    def test_dsa_private_key_inconsistent_public_key(self):
+        data = load_vectors_from_file(
+            os.path.join(
+                "asymmetric",
+                "Traditional_OpenSSL_Serialization",
+                "dsa-inconsistent-public-key.pem",
+            ),
+            lambda f: f.read(),
+            mode="rb",
+        )
+        with pytest.raises(ValueError):
+            load_pem_private_key(data, password=None)
+
     def test_pem_encryption_missing_dek_info(self):
         data = load_vectors_from_file(
             os.path.join(
@@ -1521,6 +1585,27 @@ class TestPEMSerialization:
             lambda f: f.read(),
             mode="rb",
         )
+        with pytest.raises(ValueError):
+            load_pem_private_key(data, password=b"password")
+
+    @pytest.mark.parametrize(
+        ("cipher", "iv_len"),
+        [
+            ("AES-128-CBC", 8),
+            ("AES-128-CBC", 15),
+            ("AES-256-CBC", 17),
+            ("DES-EDE3-CBC", 9),
+        ],
+    )
+    def test_pem_encryption_wrong_iv_length(self, cipher, iv_len):
+        data = textwrap.dedent(f"""\
+        -----BEGIN RSA PRIVATE KEY-----
+        Proc-Type: 4,ENCRYPTED
+        DEK-Info: {cipher},{"00" * iv_len}
+
+        AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=
+        -----END RSA PRIVATE KEY-----
+        """).encode()
         with pytest.raises(ValueError):
             load_pem_private_key(data, password=b"password")
 
