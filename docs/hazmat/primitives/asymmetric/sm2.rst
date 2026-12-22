@@ -20,8 +20,8 @@ additional Z-value preprocessing step during signing and verification.
 
 .. note::
 
-    SM2 support requires OpenSSL 1.1.1 or later. It is not available with
-    BoringSSL or AWS-LC backends.
+    SM2 support requires OpenSSL 3.0 or later. It is not available with
+    LibreSSL, BoringSSL, or AWS-LC backends.
 
 
 Signing & Verification
@@ -60,6 +60,28 @@ If the signature is invalid, an
 
     This is handled internally by OpenSSL. You pass the raw message, not a
     pre-computed hash.
+
+
+Encryption & Decryption
+-----------------------
+
+SM2 public-key encryption and decryption (GM/T 0003.4) are supported via
+``public_key.encrypt()`` and ``private_key.decrypt()``. Three ciphertext
+encodings are supported through the ``mode`` keyword argument:
+
+* ``"der"`` (default): ASN.1 DER-encoded ``SM2Ciphertext`` sequence
+  (OpenSSL native format)
+* ``"c1c3c2"``: GM/T 0003-2012 raw format (``0x04 || C1 || C3 || C2``)
+* ``"c1c2c3"``: legacy raw format (``0x04 || C1 || C2 || C3``)
+
+.. code-block:: pycon
+
+    >>> ciphertext = public_key.encrypt(b"secret message", mode="c1c3c2")
+    >>> private_key.decrypt(ciphertext, mode="c1c3c2")
+    b'secret message'
+
+When decrypting raw ``"c1c3c2"`` or ``"c1c2c3"`` ciphertexts, both
+``0x04``-prefixed and unprefixed (64-byte ``C1``) inputs are accepted.
 
 
 Key Serialization
@@ -239,9 +261,9 @@ SM2 keys can sign OCSP responses:
 .. note::
 
     The OCSP certificate ID hash (the ``algorithm`` parameter in
-    ``add_certificate`` and ``add_response``) must be one of SHA-1, SHA-224,
-    SHA-256, SHA-384, or SHA-512. SM3 is not supported for this purpose.
-    However, the OCSP **response signature** can use SM2 with SM3.
+    ``add_certificate`` and ``add_response``) supports SHA-1, SHA-224,
+    SHA-256, SHA-384, SHA-512, and SM3. The OCSP **response signature** can
+    use SM2 with SM3.
 
 
 Differences from ECDSA

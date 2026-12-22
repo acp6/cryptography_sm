@@ -12,6 +12,7 @@ import typing
 import pytest
 
 from cryptography.exceptions import InvalidSignature, _Reasons
+from cryptography.hazmat.bindings._rust import openssl as rust_openssl
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.ed448 import (
     Ed448PrivateKey,
@@ -60,15 +61,18 @@ class TestEd448Signing:
         ),
     )
     def test_sign_input(self, vector):
+        context = None
         if vector.get("context") is not None:
-            pytest.skip("ed448 contexts are not currently supported")
+            if not rust_openssl.CRYPTOGRAPHY_OPENSSL_320_OR_GREATER:
+                pytest.skip("ed448 contexts require OpenSSL 3.2 or greater")
+            context = binascii.unhexlify(vector["context"])
 
         sk = binascii.unhexlify(vector["secret"])
         pk = binascii.unhexlify(vector["public"])
         message = binascii.unhexlify(vector["message"])
         signature = binascii.unhexlify(vector["signature"])
         private_key = Ed448PrivateKey.from_private_bytes(sk)
-        computed_sig = private_key.sign(message)
+        computed_sig = private_key.sign(message, context=context)
         assert computed_sig == signature
         public_key = private_key.public_key()
         assert (
@@ -77,7 +81,7 @@ class TestEd448Signing:
             )
             == pk
         )
-        public_key.verify(signature, message)
+        public_key.verify(signature, message, context=context)
 
     def test_invalid_signature(self):
         key = Ed448PrivateKey.generate()
@@ -370,6 +374,13 @@ def test_private_key_deepcopy():
     assert key1 == key2
 
 
+@pytest.mark.supported(
+    only_if=lambda backend: (
+        backend.ed448_supported()
+        and rust_openssl.CRYPTOGRAPHY_OPENSSL_320_OR_GREATER
+    ),
+    skip_message="Requires OpenSSL 3.2+ with Ed448 support",
+)
 class TestEd448PrehashedAndContext:
     def test_ed448ph_rfc8032(self):
         key = Ed448PrivateKey.from_private_bytes(

@@ -94,8 +94,7 @@ fn sm2_pkcs7_verify(
 ) -> CryptographyResult<()> {
     use crate::error::CryptographyError;
 
-    let content_info =
-        asn1::parse_single::<cryptography_x509::pkcs7::ContentInfo<'_>>(der_bytes)?;
+    let content_info = asn1::parse_single::<cryptography_x509::pkcs7::ContentInfo<'_>>(der_bytes)?;
     let signed_data = match content_info.content {
         cryptography_x509::pkcs7::Content::SignedData(sd) => *sd.into_inner(),
         _ => {
@@ -127,17 +126,14 @@ fn sm2_pkcs7_verify(
 
     for signer_info in signed_data.signer_infos.unwrap_read().clone() {
         // Find the matching certificate by issuer + serial number
-        let signer_issuer_der =
-            asn1::write_single(&signer_info.issuer_and_serial_number.issuer)?;
+        let signer_issuer_der = asn1::write_single(&signer_info.issuer_and_serial_number.issuer)?;
         let signer_serial = signer_info.issuer_and_serial_number.serial_number;
 
         let mut found_cert: Option<&pyo3::Py<PyCertificate>> = None;
         for cert in certs {
             let cert_data = cert.get().raw.borrow_dependent();
             let cert_issuer_der = asn1::write_single(&cert_data.tbs_cert.issuer)?;
-            if cert_issuer_der == signer_issuer_der
-                && cert_data.tbs_cert.serial == signer_serial
-            {
+            if cert_issuer_der == signer_issuer_der && cert_data.tbs_cert.serial == signer_serial {
                 found_cert = Some(cert);
                 break;
             }
@@ -148,10 +144,9 @@ fn sm2_pkcs7_verify(
                 "No matching certificate found for signer",
             ))
         })?;
-        let public_key =
-            py_cert
-                .bind(py)
-                .call_method0(pyo3::intern!(py, "public_key"))?;
+        let public_key = py_cert
+            .bind(py)
+            .call_method0(pyo3::intern!(py, "public_key"))?;
 
         let data_to_verify: Vec<u8> =
             if let Some(ref auth_attrs) = signer_info.authenticated_attributes {
@@ -160,18 +155,12 @@ fn sm2_pkcs7_verify(
                 let hash_name = crate::x509::ocsp::ALGORITHM_PARAMETERS_TO_HASH
                     .get(hash_params)
                     .ok_or_else(|| {
-                        CryptographyError::from(
-                            pyo3::exceptions::PyValueError::new_err(
-                                "Unknown digest algorithm in signer info",
-                            ),
-                        )
+                        CryptographyError::from(pyo3::exceptions::PyValueError::new_err(
+                            "Unknown digest algorithm in signer info",
+                        ))
                     })?;
-                let py_hash_alg = types::HASHES_MODULE
-                    .get(py)?
-                    .getattr(*hash_name)?
-                    .call0()?;
-                let computed_digest =
-                    crate::x509::ocsp::hash_data(py, &py_hash_alg, content_data)?;
+                let py_hash_alg = types::HASHES_MODULE.get(py)?.getattr(*hash_name)?.call0()?;
+                let computed_digest = crate::x509::ocsp::hash_data(py, &py_hash_alg, content_data)?;
 
                 let mut digest_verified = false;
                 for attr in auth_attrs.unwrap_read().clone() {

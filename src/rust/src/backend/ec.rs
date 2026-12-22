@@ -5,7 +5,11 @@
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 
-#[cfg(not(any(CRYPTOGRAPHY_IS_BORINGSSL, CRYPTOGRAPHY_IS_AWSLC)))]
+#[cfg(not(any(
+    CRYPTOGRAPHY_IS_LIBRESSL,
+    CRYPTOGRAPHY_IS_BORINGSSL,
+    CRYPTOGRAPHY_IS_AWSLC
+)))]
 use foreign_types_shared::ForeignType;
 use pyo3::types::PyAnyMethods;
 
@@ -15,10 +19,18 @@ use crate::error::{CryptographyError, CryptographyResult};
 use crate::{exceptions, types};
 
 // SM2 default user ID per GM/T 0009
-#[cfg(not(any(CRYPTOGRAPHY_IS_BORINGSSL, CRYPTOGRAPHY_IS_AWSLC)))]
+#[cfg(not(any(
+    CRYPTOGRAPHY_IS_LIBRESSL,
+    CRYPTOGRAPHY_IS_BORINGSSL,
+    CRYPTOGRAPHY_IS_AWSLC
+)))]
 const SM2_DEFAULT_ID: &[u8] = b"1234567812345678";
 
-#[cfg(not(any(CRYPTOGRAPHY_IS_BORINGSSL, CRYPTOGRAPHY_IS_AWSLC)))]
+#[cfg(not(any(
+    CRYPTOGRAPHY_IS_LIBRESSL,
+    CRYPTOGRAPHY_IS_BORINGSSL,
+    CRYPTOGRAPHY_IS_AWSLC
+)))]
 extern "C" {
     fn EVP_PKEY_CTX_set1_id(
         ctx: *mut openssl_sys::EVP_PKEY_CTX,
@@ -73,7 +85,11 @@ fn curve_from_py_curve(
         #[cfg(not(CRYPTOGRAPHY_IS_BORINGSSL))]
         "brainpoolP512r1" => openssl::nid::Nid::BRAINPOOL_P512R1,
 
-        #[cfg(not(any(CRYPTOGRAPHY_IS_BORINGSSL, CRYPTOGRAPHY_IS_AWSLC)))]
+        #[cfg(not(any(
+            CRYPTOGRAPHY_IS_LIBRESSL,
+            CRYPTOGRAPHY_IS_BORINGSSL,
+            CRYPTOGRAPHY_IS_AWSLC
+        )))]
         "sm2" => openssl::nid::Nid::SM2,
 
         curve_name => {
@@ -288,20 +304,37 @@ impl ECPrivateKey {
 
         // For SM2 keys (non-Prehashed), use raw EVP_DigestSign with SM2 distid
         // so OpenSSL performs GM/T 0003 Z-value preprocessing internally.
-        #[cfg(not(any(CRYPTOGRAPHY_IS_BORINGSSL, CRYPTOGRAPHY_IS_AWSLC)))]
+        #[cfg(not(any(
+            CRYPTOGRAPHY_IS_LIBRESSL,
+            CRYPTOGRAPHY_IS_BORINGSSL,
+            CRYPTOGRAPHY_IS_AWSLC
+        )))]
         {
-            let curve_name = self.curve.bind(py).getattr(pyo3::intern!(py, "name"))?
+            let curve_name = self
+                .curve
+                .bind(py)
+                .getattr(pyo3::intern!(py, "name"))?
                 .extract::<pyo3::pybacked::PyBackedStr>()?;
-            if &*curve_name == "sm2"
-                && !bound_algorithm.is_instance(&types::PREHASHED.get(py)?)?
-            {
-                let md = crate::backend::hashes::message_digest_from_algorithm(
-                    py,
-                    &bound_algorithm,
-                )?;
-                let sig = unsafe {
-                    sm2_evp_digest_sign(&self.pkey, &md, data.as_bytes())?
-                };
+            if &*curve_name == "sm2" && !bound_algorithm.is_instance(&types::PREHASHED.get(py)?)? {
+                let deterministic: bool = signature_algorithm
+                    .getattr(pyo3::intern!(py, "deterministic_signing"))?
+                    .extract()?;
+                if deterministic {
+                    return Err(CryptographyError::from(
+                        exceptions::UnsupportedAlgorithm::new_err((
+                            "Deterministic signing is not supported for SM2",
+                            exceptions::Reasons::UNSUPPORTED_PUBLIC_KEY_ALGORITHM,
+                        )),
+                    ));
+                }
+                let md =
+                    crate::backend::hashes::message_digest_from_algorithm(py, &bound_algorithm)?;
+                let data_bytes = data.as_bytes();
+                let sig = py.detach(|| {
+                    // SAFETY: `self.pkey` and `md` are valid OpenSSL objects and
+                    // `data_bytes` is a valid slice for the duration of the call.
+                    unsafe { sm2_evp_digest_sign(&self.pkey, &md, data_bytes) }
+                })?;
                 return Ok(pyo3::types::PyBytes::new(py, &sig));
             }
         }
@@ -353,7 +386,11 @@ impl ECPrivateKey {
         ciphertext: CffiBuf<'_>,
         mode: &str,
     ) -> CryptographyResult<pyo3::Bound<'p, pyo3::types::PyBytes>> {
-        #[cfg(not(any(CRYPTOGRAPHY_IS_BORINGSSL, CRYPTOGRAPHY_IS_AWSLC)))]
+        #[cfg(not(any(
+            CRYPTOGRAPHY_IS_LIBRESSL,
+            CRYPTOGRAPHY_IS_BORINGSSL,
+            CRYPTOGRAPHY_IS_AWSLC
+        )))]
         {
             let curve_name = self
                 .curve
@@ -368,30 +405,26 @@ impl ECPrivateKey {
                         pyo3::exceptions::PyValueError::new_err("Decryption failed."),
                     ));
                 }
-                let candidates: Vec<Vec<u8>> = match sm2_mode {
-                    Sm2CipherMode::Der => vec![ct_bytes.to_vec()],
-                    Sm2CipherMode::C1C3C2 => sm2_raw_candidates_to_der(ct_bytes, true)?,
-                    Sm2CipherMode::C1C2C3 => sm2_raw_candidates_to_der(ct_bytes, false)?,
+                let der_ct: Vec<u8> = match sm2_mode {
+                    Sm2CipherMode::Der => ct_bytes.to_vec(),
+                    Sm2CipherMode::C1C3C2 => {
+                        let ec_key = self.pkey.ec_key()?;
+                        sm2_raw_to_der(ec_key.group(), ct_bytes, true)?
+                    }
+                    Sm2CipherMode::C1C2C3 => {
+                        let ec_key = self.pkey.ec_key()?;
+                        sm2_raw_to_der(ec_key.group(), ct_bytes, false)?
+                    }
                 };
                 let plaintext = py
-                    .detach(|| -> Result<Vec<u8>, ()> {
-                        for der_ct in &candidates {
-                            let res = (|| -> Result<Vec<u8>, openssl::error::ErrorStack> {
-                                let mut decrypter = openssl::pkey_ctx::PkeyCtx::new(&self.pkey)?;
-                                decrypter.decrypt_init()?;
-                                let mut out = vec![];
-                                decrypter.decrypt_to_vec(der_ct, &mut out)?;
-                                Ok(out)
-                            })();
-                            if let Ok(pt) = res {
-                                return Ok(pt);
-                            }
-                        }
-                        Err(())
+                    .detach(|| -> Result<Vec<u8>, openssl::error::ErrorStack> {
+                        let mut decrypter = openssl::pkey_ctx::PkeyCtx::new(&self.pkey)?;
+                        decrypter.decrypt_init()?;
+                        let mut out = vec![];
+                        decrypter.decrypt_to_vec(&der_ct, &mut out)?;
+                        Ok(out)
                     })
-                    .map_err(|_| {
-                        pyo3::exceptions::PyValueError::new_err("Decryption failed.")
-                    })?;
+                    .map_err(|_| pyo3::exceptions::PyValueError::new_err("Decryption failed."))?;
                 return Ok(pyo3::types::PyBytes::new(py, &plaintext));
             }
         }
@@ -518,30 +551,31 @@ impl ECPublicKey {
             ));
         }
 
-        let bound_algorithm =
-            signature_algorithm.getattr(pyo3::intern!(py, "algorithm"))?;
+        let bound_algorithm = signature_algorithm.getattr(pyo3::intern!(py, "algorithm"))?;
 
         // For SM2 keys (non-Prehashed), use raw EVP_DigestVerify with SM2 distid
         // so OpenSSL performs GM/T 0003 Z-value preprocessing internally.
-        #[cfg(not(any(CRYPTOGRAPHY_IS_BORINGSSL, CRYPTOGRAPHY_IS_AWSLC)))]
+        #[cfg(not(any(
+            CRYPTOGRAPHY_IS_LIBRESSL,
+            CRYPTOGRAPHY_IS_BORINGSSL,
+            CRYPTOGRAPHY_IS_AWSLC
+        )))]
         {
-            let curve_name = self.curve.bind(py).getattr(pyo3::intern!(py, "name"))?
+            let curve_name = self
+                .curve
+                .bind(py)
+                .getattr(pyo3::intern!(py, "name"))?
                 .extract::<pyo3::pybacked::PyBackedStr>()?;
-            if &*curve_name == "sm2"
-                && !bound_algorithm.is_instance(&types::PREHASHED.get(py)?)?
-            {
-                let md = crate::backend::hashes::message_digest_from_algorithm(
-                    py,
-                    &bound_algorithm,
-                )?;
-                let valid = unsafe {
-                    sm2_evp_digest_verify(
-                        &self.pkey,
-                        &md,
-                        signature.as_bytes(),
-                        data.as_bytes(),
-                    )?
-                };
+            if &*curve_name == "sm2" && !bound_algorithm.is_instance(&types::PREHASHED.get(py)?)? {
+                let md =
+                    crate::backend::hashes::message_digest_from_algorithm(py, &bound_algorithm)?;
+                let sig_bytes = signature.as_bytes();
+                let data_bytes = data.as_bytes();
+                let valid = py.detach(|| {
+                    // SAFETY: `self.pkey` and `md` are valid OpenSSL objects and
+                    // `sig_bytes`/`data_bytes` are valid slices for the duration of the call.
+                    unsafe { sm2_evp_digest_verify(&self.pkey, &md, sig_bytes, data_bytes) }
+                })?;
                 if !valid {
                     return Err(CryptographyError::from(
                         exceptions::InvalidSignature::new_err(()),
@@ -551,11 +585,8 @@ impl ECPublicKey {
             }
         }
 
-        let (data, _) = utils::calculate_digest_and_algorithm(
-            py,
-            data.as_bytes(),
-            &bound_algorithm,
-        )?;
+        let (data, _) =
+            utils::calculate_digest_and_algorithm(py, data.as_bytes(), &bound_algorithm)?;
 
         let mut verifier = openssl::pkey_ctx::PkeyCtx::new(&self.pkey)?;
         verifier.verify_init()?;
@@ -578,7 +609,11 @@ impl ECPublicKey {
         plaintext: CffiBuf<'_>,
         mode: &str,
     ) -> CryptographyResult<pyo3::Bound<'p, pyo3::types::PyBytes>> {
-        #[cfg(not(any(CRYPTOGRAPHY_IS_BORINGSSL, CRYPTOGRAPHY_IS_AWSLC)))]
+        #[cfg(not(any(
+            CRYPTOGRAPHY_IS_LIBRESSL,
+            CRYPTOGRAPHY_IS_BORINGSSL,
+            CRYPTOGRAPHY_IS_AWSLC
+        )))]
         {
             let curve_name = self
                 .curve
@@ -882,7 +917,11 @@ impl EllipticCurvePublicNumbers {
 }
 
 /// Raw EVP_DigestSign for SM2 with distid set per GM/T 0009.
-#[cfg(not(any(CRYPTOGRAPHY_IS_BORINGSSL, CRYPTOGRAPHY_IS_AWSLC)))]
+#[cfg(not(any(
+    CRYPTOGRAPHY_IS_LIBRESSL,
+    CRYPTOGRAPHY_IS_BORINGSSL,
+    CRYPTOGRAPHY_IS_AWSLC
+)))]
 unsafe fn sm2_evp_digest_sign(
     pkey: &openssl::pkey::PKey<openssl::pkey::Private>,
     md: &openssl::hash::MessageDigest,
@@ -890,15 +929,16 @@ unsafe fn sm2_evp_digest_sign(
 ) -> CryptographyResult<Vec<u8>> {
     let md_ctx = openssl_sys::EVP_MD_CTX_new();
     if md_ctx.is_null() {
-        return Err(CryptographyError::from(
-            openssl::error::ErrorStack::get(),
-        ));
+        return Err(CryptographyError::from(openssl::error::ErrorStack::get()));
     }
     // RAII guard to free EVP_MD_CTX on all exit paths
     struct MdCtxGuard(*mut openssl_sys::EVP_MD_CTX);
     impl Drop for MdCtxGuard {
         fn drop(&mut self) {
-            unsafe { openssl_sys::EVP_MD_CTX_free(self.0); }
+            // SAFETY: `self.0` was allocated by `EVP_MD_CTX_new` and is freed once on drop.
+            unsafe {
+                openssl_sys::EVP_MD_CTX_free(self.0);
+            }
         }
     }
     let _guard = MdCtxGuard(md_ctx);
@@ -912,9 +952,7 @@ unsafe fn sm2_evp_digest_sign(
         pkey.as_ptr(),
     ) != 1
     {
-        return Err(CryptographyError::from(
-            openssl::error::ErrorStack::get(),
-        ));
+        return Err(CryptographyError::from(openssl::error::ErrorStack::get()));
     }
 
     // Set SM2 user ID (distid) per GM/T 0009
@@ -924,9 +962,7 @@ unsafe fn sm2_evp_digest_sign(
         SM2_DEFAULT_ID.len() as std::os::raw::c_int,
     ) != 1
     {
-        return Err(CryptographyError::from(
-            openssl::error::ErrorStack::get(),
-        ));
+        return Err(CryptographyError::from(openssl::error::ErrorStack::get()));
     }
 
     // Query maximum signature length
@@ -939,9 +975,7 @@ unsafe fn sm2_evp_digest_sign(
         data.len(),
     ) != 1
     {
-        return Err(CryptographyError::from(
-            openssl::error::ErrorStack::get(),
-        ));
+        return Err(CryptographyError::from(openssl::error::ErrorStack::get()));
     }
 
     // Produce the actual signature
@@ -954,16 +988,18 @@ unsafe fn sm2_evp_digest_sign(
         data.len(),
     ) != 1
     {
-        return Err(CryptographyError::from(
-            openssl::error::ErrorStack::get(),
-        ));
+        return Err(CryptographyError::from(openssl::error::ErrorStack::get()));
     }
     sig.truncate(sig_len);
     Ok(sig)
 }
 
 /// Raw EVP_DigestVerify for SM2 with distid set per GM/T 0009.
-#[cfg(not(any(CRYPTOGRAPHY_IS_BORINGSSL, CRYPTOGRAPHY_IS_AWSLC)))]
+#[cfg(not(any(
+    CRYPTOGRAPHY_IS_LIBRESSL,
+    CRYPTOGRAPHY_IS_BORINGSSL,
+    CRYPTOGRAPHY_IS_AWSLC
+)))]
 unsafe fn sm2_evp_digest_verify(
     pkey: &openssl::pkey::PKey<openssl::pkey::Public>,
     md: &openssl::hash::MessageDigest,
@@ -972,14 +1008,15 @@ unsafe fn sm2_evp_digest_verify(
 ) -> CryptographyResult<bool> {
     let md_ctx = openssl_sys::EVP_MD_CTX_new();
     if md_ctx.is_null() {
-        return Err(CryptographyError::from(
-            openssl::error::ErrorStack::get(),
-        ));
+        return Err(CryptographyError::from(openssl::error::ErrorStack::get()));
     }
     struct MdCtxGuard(*mut openssl_sys::EVP_MD_CTX);
     impl Drop for MdCtxGuard {
         fn drop(&mut self) {
-            unsafe { openssl_sys::EVP_MD_CTX_free(self.0); }
+            // SAFETY: `self.0` was allocated by `EVP_MD_CTX_new` and is freed once on drop.
+            unsafe {
+                openssl_sys::EVP_MD_CTX_free(self.0);
+            }
         }
     }
     let _guard = MdCtxGuard(md_ctx);
@@ -993,9 +1030,7 @@ unsafe fn sm2_evp_digest_verify(
         pkey.as_ptr(),
     ) != 1
     {
-        return Err(CryptographyError::from(
-            openssl::error::ErrorStack::get(),
-        ));
+        return Err(CryptographyError::from(openssl::error::ErrorStack::get()));
     }
 
     // Set SM2 user ID (distid) per GM/T 0009
@@ -1005,9 +1040,7 @@ unsafe fn sm2_evp_digest_verify(
         SM2_DEFAULT_ID.len() as std::os::raw::c_int,
     ) != 1
     {
-        return Err(CryptographyError::from(
-            openssl::error::ErrorStack::get(),
-        ));
+        return Err(CryptographyError::from(openssl::error::ErrorStack::get()));
     }
 
     let ret = openssl_sys::EVP_DigestVerify(
@@ -1025,7 +1058,11 @@ unsafe fn sm2_evp_digest_verify(
     Ok(ret == 1)
 }
 
-#[cfg(not(any(CRYPTOGRAPHY_IS_BORINGSSL, CRYPTOGRAPHY_IS_AWSLC)))]
+#[cfg(not(any(
+    CRYPTOGRAPHY_IS_LIBRESSL,
+    CRYPTOGRAPHY_IS_BORINGSSL,
+    CRYPTOGRAPHY_IS_AWSLC
+)))]
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Sm2CipherMode {
     Der,
@@ -1033,7 +1070,11 @@ enum Sm2CipherMode {
     C1C2C3,
 }
 
-#[cfg(not(any(CRYPTOGRAPHY_IS_BORINGSSL, CRYPTOGRAPHY_IS_AWSLC)))]
+#[cfg(not(any(
+    CRYPTOGRAPHY_IS_LIBRESSL,
+    CRYPTOGRAPHY_IS_BORINGSSL,
+    CRYPTOGRAPHY_IS_AWSLC
+)))]
 impl Sm2CipherMode {
     fn parse(mode: &str) -> CryptographyResult<Self> {
         match mode.to_ascii_lowercase().as_str() {
@@ -1049,7 +1090,11 @@ impl Sm2CipherMode {
     }
 }
 
-#[cfg(not(any(CRYPTOGRAPHY_IS_BORINGSSL, CRYPTOGRAPHY_IS_AWSLC)))]
+#[cfg(not(any(
+    CRYPTOGRAPHY_IS_LIBRESSL,
+    CRYPTOGRAPHY_IS_BORINGSSL,
+    CRYPTOGRAPHY_IS_AWSLC
+)))]
 #[derive(asn1::Asn1Read, asn1::Asn1Write)]
 struct Sm2Ciphertext<'a> {
     x: asn1::BigUint<'a>,
@@ -1058,7 +1103,11 @@ struct Sm2Ciphertext<'a> {
     cipher_text: &'a [u8],
 }
 
-#[cfg(not(any(CRYPTOGRAPHY_IS_BORINGSSL, CRYPTOGRAPHY_IS_AWSLC)))]
+#[cfg(not(any(
+    CRYPTOGRAPHY_IS_LIBRESSL,
+    CRYPTOGRAPHY_IS_BORINGSSL,
+    CRYPTOGRAPHY_IS_AWSLC
+)))]
 fn sm2_coord_to_32_bytes(bu: asn1::BigUint<'_>) -> Result<[u8; 32], CryptographyError> {
     let mut b = bu.as_bytes();
     while b.len() > 32 && b[0] == 0 {
@@ -1074,7 +1123,11 @@ fn sm2_coord_to_32_bytes(bu: asn1::BigUint<'_>) -> Result<[u8; 32], Cryptography
     Ok(out)
 }
 
-#[cfg(not(any(CRYPTOGRAPHY_IS_BORINGSSL, CRYPTOGRAPHY_IS_AWSLC)))]
+#[cfg(not(any(
+    CRYPTOGRAPHY_IS_LIBRESSL,
+    CRYPTOGRAPHY_IS_BORINGSSL,
+    CRYPTOGRAPHY_IS_AWSLC
+)))]
 fn sm2_coord_to_asn1_bytes(coord: &[u8]) -> Vec<u8> {
     let trimmed = match coord.iter().position(|&b| b != 0) {
         Some(idx) => &coord[idx..],
@@ -1090,7 +1143,11 @@ fn sm2_coord_to_asn1_bytes(coord: &[u8]) -> Vec<u8> {
     }
 }
 
-#[cfg(not(any(CRYPTOGRAPHY_IS_BORINGSSL, CRYPTOGRAPHY_IS_AWSLC)))]
+#[cfg(not(any(
+    CRYPTOGRAPHY_IS_LIBRESSL,
+    CRYPTOGRAPHY_IS_BORINGSSL,
+    CRYPTOGRAPHY_IS_AWSLC
+)))]
 fn sm2_der_to_raw(der: &[u8], c1c3c2: bool) -> CryptographyResult<Vec<u8>> {
     let parsed: Sm2Ciphertext<'_> = asn1::parse_single(der).map_err(|_| {
         pyo3::exceptions::PyValueError::new_err("Failed to parse SM2 DER ciphertext")
@@ -1116,7 +1173,11 @@ fn sm2_der_to_raw(der: &[u8], c1c3c2: bool) -> CryptographyResult<Vec<u8>> {
     Ok(out)
 }
 
-#[cfg(not(any(CRYPTOGRAPHY_IS_BORINGSSL, CRYPTOGRAPHY_IS_AWSLC)))]
+#[cfg(not(any(
+    CRYPTOGRAPHY_IS_LIBRESSL,
+    CRYPTOGRAPHY_IS_BORINGSSL,
+    CRYPTOGRAPHY_IS_AWSLC
+)))]
 fn sm2_raw_body_to_der(body: &[u8], c1c3c2: bool) -> Result<Vec<u8>, CryptographyError> {
     if body.len() < 97 {
         return Err(CryptographyError::from(
@@ -1139,21 +1200,34 @@ fn sm2_raw_body_to_der(body: &[u8], c1c3c2: bool) -> Result<Vec<u8>, Cryptograph
     Ok(asn1::write_single(&ct)?)
 }
 
-#[cfg(not(any(CRYPTOGRAPHY_IS_BORINGSSL, CRYPTOGRAPHY_IS_AWSLC)))]
-fn sm2_raw_candidates_to_der(raw: &[u8], c1c3c2: bool) -> CryptographyResult<Vec<Vec<u8>>> {
-    let mut out = Vec::new();
-    if raw.first() == Some(&0x04) && raw.len() >= 98 {
-        out.push(sm2_raw_body_to_der(&raw[1..], c1c3c2)?);
+#[cfg(not(any(
+    CRYPTOGRAPHY_IS_LIBRESSL,
+    CRYPTOGRAPHY_IS_BORINGSSL,
+    CRYPTOGRAPHY_IS_AWSLC
+)))]
+fn sm2_raw_to_der(
+    group: &openssl::ec::EcGroupRef,
+    raw: &[u8],
+    c1c3c2: bool,
+) -> CryptographyResult<Vec<u8>> {
+    let mut bn_ctx = openssl::bn::BigNumContext::new()?;
+    if raw.first() == Some(&0x04)
+        && raw.len() >= 98
+        && openssl::ec::EcPoint::from_bytes(group, &raw[..65], &mut bn_ctx).is_ok()
+    {
+        return sm2_raw_body_to_der(&raw[1..], c1c3c2);
     }
     if raw.len() >= 97 {
-        out.push(sm2_raw_body_to_der(raw, c1c3c2)?);
+        let mut uncompressed = [0u8; 65];
+        uncompressed[0] = 0x04;
+        uncompressed[1..].copy_from_slice(&raw[..64]);
+        if openssl::ec::EcPoint::from_bytes(group, &uncompressed, &mut bn_ctx).is_ok() {
+            return sm2_raw_body_to_der(raw, c1c3c2);
+        }
     }
-    if out.is_empty() {
-        return Err(CryptographyError::from(
-            pyo3::exceptions::PyValueError::new_err("Decryption failed."),
-        ));
-    }
-    Ok(out)
+    Err(CryptographyError::from(
+        pyo3::exceptions::PyValueError::new_err("Decryption failed."),
+    ))
 }
 
 #[pyo3::pymodule(gil_used = false)]

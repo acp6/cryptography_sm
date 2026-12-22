@@ -12,13 +12,14 @@ import os
 
 import pytest
 
-from cryptography import exceptions, x509
-from cryptography.exceptions import InvalidSignature
+from cryptography import x509
+from cryptography.exceptions import InvalidSignature, UnsupportedAlgorithm
 from cryptography.hazmat.primitives import hashes, serialization
-from cryptography.hazmat.primitives.asymmetric import ec
+from cryptography.hazmat.primitives.asymmetric import ec, padding, rsa
 from cryptography.hazmat.primitives.asymmetric.utils import (
     decode_dss_signature,
 )
+from cryptography.hazmat.primitives.serialization import pkcs7
 from cryptography.x509 import ocsp
 from cryptography.x509.oid import (
     NameOID,
@@ -44,10 +45,12 @@ def _build_sm2_ca(
     if ca_key is None:
         ca_key = _generate_sm2_key()
 
-    subject = issuer = x509.Name([
-        x509.NameAttribute(NameOID.COUNTRY_NAME, country),
-        x509.NameAttribute(NameOID.COMMON_NAME, cn),
-    ])
+    subject = issuer = x509.Name(
+        [
+            x509.NameAttribute(NameOID.COUNTRY_NAME, country),
+            x509.NameAttribute(NameOID.COMMON_NAME, cn),
+        ]
+    )
 
     builder = (
         x509.CertificateBuilder()
@@ -88,10 +91,12 @@ def _build_sm2_leaf(ca_key, ca_cert, leaf_key=None, cn="SM2 Test Leaf"):
     builder = (
         x509.CertificateBuilder()
         .subject_name(
-            x509.Name([
-                x509.NameAttribute(NameOID.COUNTRY_NAME, "CN"),
-                x509.NameAttribute(NameOID.COMMON_NAME, cn),
-            ])
+            x509.Name(
+                [
+                    x509.NameAttribute(NameOID.COUNTRY_NAME, "CN"),
+                    x509.NameAttribute(NameOID.COMMON_NAME, cn),
+                ]
+            )
         )
         .issuer_name(ca_cert.subject)
         .public_key(leaf_key.public_key())
@@ -229,7 +234,7 @@ class TestSM2SignVerify:
         assert s > 0
 
     def test_multiple_signatures_differ(self, backend):
-        """Non-deterministic SM2 signing should produce different signatures."""
+        """Non-deterministic SM2 signing produces valid signatures."""
         _skip_sm2_unsupported(backend)
 
         key = _generate_sm2_key()
@@ -324,6 +329,7 @@ class TestSM2KeySerialization:
             serialization.NoEncryption(),
         )
         loaded = serialization.load_pem_private_key(pem, password=None)
+        assert isinstance(loaded, ec.EllipticCurvePrivateKey)
         message = b"sign after deserialization"
         sig = loaded.sign(message, ec.ECDSA(hashes.SM3()))
         loaded.public_key().verify(sig, message, ec.ECDSA(hashes.SM3()))
@@ -335,14 +341,17 @@ class TestSM2Certificate:
     def test_build_self_signed_sm2_cert(self, backend):
         _skip_sm2_unsupported(backend)
 
-        ca_cert, ca_key = _build_sm2_ca()
+        ca_cert, _ = _build_sm2_ca()
         assert isinstance(ca_cert, x509.Certificate)
-        assert ca_cert.signature_algorithm_oid == SignatureAlgorithmOID.SM2_WITH_SM3
+        assert (
+            ca_cert.signature_algorithm_oid
+            == SignatureAlgorithmOID.SM2_WITH_SM3
+        )
 
     def test_self_signed_cert_signature_verification(self, backend):
         _skip_sm2_unsupported(backend)
 
-        ca_cert, ca_key = _build_sm2_ca()
+        ca_cert, _ = _build_sm2_ca()
 
         # Manual signature verification using the public key
         pub_key = ca_cert.public_key()
@@ -366,11 +375,14 @@ class TestSM2Certificate:
         _skip_sm2_unsupported(backend)
 
         ca_cert, ca_key = _build_sm2_ca()
-        leaf_cert, leaf_key = _build_sm2_leaf(ca_key, ca_cert)
+        leaf_cert, _ = _build_sm2_leaf(ca_key, ca_cert)
 
         assert isinstance(leaf_cert, x509.Certificate)
         assert leaf_cert.issuer == ca_cert.subject
-        assert leaf_cert.signature_algorithm_oid == SignatureAlgorithmOID.SM2_WITH_SM3
+        assert (
+            leaf_cert.signature_algorithm_oid
+            == SignatureAlgorithmOID.SM2_WITH_SM3
+        )
 
     def test_leaf_cert_verify_directly_issued_by_ca(self, backend):
         _skip_sm2_unsupported(backend)
@@ -400,7 +412,7 @@ class TestSM2Certificate:
         _skip_sm2_unsupported(backend)
 
         ca_cert1, ca_key1 = _build_sm2_ca(cn="CA 1")
-        ca_cert2, ca_key2 = _build_sm2_ca(cn="CA 2")
+        ca_cert2, _ = _build_sm2_ca(cn="CA 2")
         leaf_cert, _ = _build_sm2_leaf(ca_key1, ca_cert1)
 
         # Leaf signed by CA1 should not verify against CA2
@@ -412,9 +424,7 @@ class TestSM2Certificate:
 
         ca_cert, _ = _build_sm2_ca()
 
-        bc = ca_cert.extensions.get_extension_for_class(
-            x509.BasicConstraints
-        )
+        bc = ca_cert.extensions.get_extension_for_class(x509.BasicConstraints)
         assert bc.value.ca is True
 
         ku = ca_cert.extensions.get_extension_for_class(x509.KeyUsage)
@@ -456,9 +466,11 @@ class TestSM2Certificate:
         builder = (
             x509.CertificateBuilder()
             .subject_name(
-                x509.Name([
-                    x509.NameAttribute(NameOID.COMMON_NAME, "example.com"),
-                ])
+                x509.Name(
+                    [
+                        x509.NameAttribute(NameOID.COMMON_NAME, "example.com"),
+                    ]
+                )
             )
             .issuer_name(ca_cert.subject)
             .public_key(leaf_key.public_key())
@@ -466,10 +478,12 @@ class TestSM2Certificate:
             .not_valid_before(datetime.datetime(2021, 1, 1))
             .not_valid_after(datetime.datetime(2030, 1, 1))
             .add_extension(
-                x509.SubjectAlternativeName([
-                    x509.DNSName("example.com"),
-                    x509.DNSName("*.example.com"),
-                ]),
+                x509.SubjectAlternativeName(
+                    [
+                        x509.DNSName("example.com"),
+                        x509.DNSName("*.example.com"),
+                    ]
+                ),
                 critical=False,
             )
         )
@@ -506,9 +520,13 @@ class TestSM2CertificateChain:
         inter_builder = (
             x509.CertificateBuilder()
             .subject_name(
-                x509.Name([
-                    x509.NameAttribute(NameOID.COMMON_NAME, "SM2 Intermediate CA"),
-                ])
+                x509.Name(
+                    [
+                        x509.NameAttribute(
+                            NameOID.COMMON_NAME, "SM2 Intermediate CA"
+                        ),
+                    ]
+                )
             )
             .issuer_name(root_cert.subject)
             .public_key(inter_key.public_key())
@@ -541,9 +559,11 @@ class TestSM2CertificateChain:
         builder = (
             x509.CertificateBuilder()
             .subject_name(
-                x509.Name([
-                    x509.NameAttribute(NameOID.COMMON_NAME, "ECDSA Leaf"),
-                ])
+                x509.Name(
+                    [
+                        x509.NameAttribute(NameOID.COMMON_NAME, "ECDSA Leaf"),
+                    ]
+                )
             )
             .issuer_name(ca_cert.subject)
             .public_key(leaf_key.public_key())
@@ -573,7 +593,9 @@ class TestSM2CRL:
         crl = crl_builder.sign(ca_key, hashes.SM3())
 
         assert isinstance(crl, x509.CertificateRevocationList)
-        assert crl.signature_algorithm_oid == SignatureAlgorithmOID.SM2_WITH_SM3
+        assert (
+            crl.signature_algorithm_oid == SignatureAlgorithmOID.SM2_WITH_SM3
+        )
         assert len(crl) == 0
 
     def test_crl_signature_valid(self, backend):
@@ -642,9 +664,7 @@ class TestSM2CRL:
 
         serial_numbers = []
         for i in range(5):
-            leaf_cert, _ = _build_sm2_leaf(
-                ca_key, ca_cert, cn=f"Leaf {i}"
-            )
+            leaf_cert, _ = _build_sm2_leaf(ca_key, ca_cert, cn=f"Leaf {i}")
             serial_numbers.append(leaf_cert.serial_number)
             revoked = (
                 x509.RevokedCertificateBuilder()
@@ -737,7 +757,7 @@ class TestSM2OCSP:
         return ca_cert, ca_key, leaf_cert, leaf_key
 
     def test_build_ocsp_request(self, backend):
-        ca_cert, ca_key, leaf_cert, _ = self._create_sm2_ocsp_certs(backend)
+        ca_cert, _, leaf_cert, _ = self._create_sm2_ocsp_certs(backend)
 
         builder = ocsp.OCSPRequestBuilder()
         builder = builder.add_certificate(leaf_cert, ca_cert, hashes.SHA256())
@@ -746,6 +766,50 @@ class TestSM2OCSP:
         assert isinstance(req, ocsp.OCSPRequest)
         serialized = req.public_bytes(serialization.Encoding.DER)
         assert len(serialized) > 0
+
+    def test_ocsp_request_and_response_with_sm3_cert_id(self, backend):
+        ca_cert, ca_key, leaf_cert, _ = self._create_sm2_ocsp_certs(backend)
+
+        req = (
+            ocsp.OCSPRequestBuilder()
+            .add_certificate(leaf_cert, ca_cert, hashes.SM3())
+            .build()
+        )
+        loaded_req = ocsp.load_der_ocsp_request(
+            req.public_bytes(serialization.Encoding.DER)
+        )
+        assert isinstance(loaded_req.hash_algorithm, hashes.SM3)
+
+        current_time = (
+            datetime.datetime.now(datetime.timezone.utc)
+            .replace(tzinfo=None)
+            .replace(microsecond=0)
+        )
+        this_update = current_time - datetime.timedelta(days=1)
+        next_update = this_update + datetime.timedelta(days=7)
+        resp = (
+            ocsp.OCSPResponseBuilder()
+            .responder_id(ocsp.OCSPResponderEncoding.NAME, ca_cert)
+            .add_response(
+                leaf_cert,
+                ca_cert,
+                hashes.SM3(),
+                ocsp.OCSPCertStatus.GOOD,
+                this_update,
+                next_update,
+                None,
+                None,
+            )
+            .sign(ca_key, hashes.SM3())
+        )
+        loaded_resp = ocsp.load_der_ocsp_response(
+            resp.public_bytes(serialization.Encoding.DER)
+        )
+        assert isinstance(loaded_resp.hash_algorithm, hashes.SM3)
+        assert (
+            loaded_resp.signature_algorithm_oid
+            == SignatureAlgorithmOID.SM2_WITH_SM3
+        )
 
     def test_sign_ocsp_response_good(self, backend):
         ca_cert, ca_key, leaf_cert, _ = self._create_sm2_ocsp_certs(backend)
@@ -776,7 +840,9 @@ class TestSM2OCSP:
 
         assert resp.response_status == ocsp.OCSPResponseStatus.SUCCESSFUL
         assert resp.certificate_status == ocsp.OCSPCertStatus.GOOD
-        assert resp.signature_algorithm_oid == SignatureAlgorithmOID.SM2_WITH_SM3
+        assert (
+            resp.signature_algorithm_oid == SignatureAlgorithmOID.SM2_WITH_SM3
+        )
 
     def test_ocsp_response_signature_verification(self, backend):
         ca_cert, ca_key, leaf_cert, _ = self._create_sm2_ocsp_certs(backend)
@@ -841,7 +907,9 @@ class TestSM2OCSP:
         )
 
         assert resp.certificate_status == ocsp.OCSPCertStatus.REVOKED
-        assert resp.signature_algorithm_oid == SignatureAlgorithmOID.SM2_WITH_SM3
+        assert (
+            resp.signature_algorithm_oid == SignatureAlgorithmOID.SM2_WITH_SM3
+        )
 
     def test_ocsp_response_der_roundtrip(self, backend):
         ca_cert, ca_key, leaf_cert, _ = self._create_sm2_ocsp_certs(backend)
@@ -908,58 +976,6 @@ class TestSM2OCSP:
         assert resp.responder_name is None
 
 
-class TestSM2RealCertificate:
-    """Test verification of real-world GM/T standard certificates."""
-
-    GM_ROOT_PEM_PATH = os.path.join(
-        os.path.dirname(os.path.dirname(os.path.dirname(__file__))),
-        "..", "samples", "gmroot.pem"
-    )
-
-    def _load_gmroot(self):
-        """Load gmroot.pem if available, skip otherwise."""
-        path = "/Users/ping/Gitlab/CryptoAppPyScript/samples/gmroot.pem"
-        if not os.path.exists(path):
-            pytest.skip("gmroot.pem not found")
-        with open(path, "rb") as f:
-            return x509.load_pem_x509_certificate(f.read())
-
-    def test_load_gm_root_cert(self, backend):
-        _skip_sm2_unsupported(backend)
-
-        cert = self._load_gmroot()
-        assert isinstance(cert, x509.Certificate)
-        assert cert.signature_algorithm_oid == SignatureAlgorithmOID.SM2_WITH_SM3
-
-        cn = cert.subject.get_attributes_for_oid(NameOID.COMMON_NAME)
-        assert len(cn) == 1
-
-        pub_key = cert.public_key()
-        assert isinstance(pub_key, ec.EllipticCurvePublicKey)
-        assert isinstance(pub_key.curve, ec.SM2)
-
-    def test_verify_gm_root_cert_signature(self, backend):
-        """Verify the signature of a real GM root certificate."""
-        _skip_sm2_unsupported(backend)
-
-        cert = self._load_gmroot()
-        pub_key = cert.public_key()
-
-        # Manual signature verification with SM2+SM3
-        pub_key.verify(
-            cert.signature,
-            cert.tbs_certificate_bytes,
-            ec.ECDSA(hashes.SM3()),
-        )
-
-    def test_verify_gm_root_self_issued(self, backend):
-        _skip_sm2_unsupported(backend)
-
-        cert = self._load_gmroot()
-        # Self-signed cert should verify against itself
-        cert.verify_directly_issued_by(cert)
-
-
 class TestSM2GMTCompliance:
     """Test GM/T 0003 standard compliance of SM2 signing."""
 
@@ -979,9 +995,7 @@ class TestSM2GMTCompliance:
         sm2_sig = key.sign(message, ec.ECDSA(hashes.SM3()))
 
         # This signature should be verifiable with SM2
-        key.public_key().verify(
-            sm2_sig, message, ec.ECDSA(hashes.SM3())
-        )
+        key.public_key().verify(sm2_sig, message, ec.ECDSA(hashes.SM3()))
 
     def test_sm2_default_user_id(self, backend):
         """
@@ -1005,7 +1019,7 @@ class TestSM2GMTCompliance:
         """
         _skip_sm2_unsupported(backend)
 
-        ca_cert, ca_key = _build_sm2_ca()
+        ca_cert, _ = _build_sm2_ca()
 
         # Check the OID
         assert (
@@ -1033,8 +1047,7 @@ class TestSM2GMTCompliance:
         )
 
         assert (
-            crl.signature_algorithm_oid.dotted_string
-            == "1.2.156.10197.1.501"
+            crl.signature_algorithm_oid.dotted_string == "1.2.156.10197.1.501"
         )
         assert crl.is_signature_valid(ca_cert.public_key())
 
@@ -1069,11 +1082,70 @@ class TestSM2GMTCompliance:
         )
 
         assert (
-            resp.signature_algorithm_oid.dotted_string
-            == "1.2.156.10197.1.501"
+            resp.signature_algorithm_oid.dotted_string == "1.2.156.10197.1.501"
         )
 
+    def test_sm2_deterministic_signing_rejected(self, backend):
+        _skip_sm2_unsupported(backend)
 
+        key = _generate_sm2_key()
+        with pytest.raises(UnsupportedAlgorithm):
+            key.sign(
+                b"message",
+                ec.ECDSA(hashes.SM3(), deterministic_signing=True),
+            )
+
+    def test_x509_and_pkcs7_curve_hash_mismatch_rejected(self, backend):
+        _skip_sm2_unsupported(backend)
+
+        name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "mismatch")])
+
+        def _builder(pub_key):
+            return (
+                x509.CertificateBuilder()
+                .subject_name(name)
+                .issuer_name(name)
+                .public_key(pub_key)
+                .serial_number(1)
+                .not_valid_before(datetime.datetime(2024, 1, 1))
+                .not_valid_after(datetime.datetime(2025, 1, 1))
+            )
+
+        p256_key = ec.generate_private_key(ec.SECP256R1())
+        with pytest.raises(UnsupportedAlgorithm):
+            _builder(p256_key.public_key()).sign(p256_key, hashes.SM3())
+
+        sm2_key = _generate_sm2_key()
+        with pytest.raises(UnsupportedAlgorithm):
+            _builder(sm2_key.public_key()).sign(sm2_key, hashes.SHA256())
+
+        rsa_key = rsa.generate_private_key(65537, 2048)
+        with pytest.raises(UnsupportedAlgorithm):
+            _builder(rsa_key.public_key()).sign(
+                rsa_key,
+                hashes.SM3(),
+                rsa_padding=padding.PSS(
+                    mgf=padding.MGF1(hashes.SM3()),
+                    salt_length=padding.PSS.MAX_LENGTH,
+                ),
+            )
+
+        rsa_cert = _builder(rsa_key.public_key()).sign(
+            rsa_key, hashes.SHA256()
+        )
+        with pytest.raises(UnsupportedAlgorithm):
+            (
+                pkcs7.PKCS7SignatureBuilder()
+                .set_data(b"hello")
+                .add_signer(rsa_cert, rsa_key, hashes.SM3())
+                .sign(serialization.Encoding.DER, [])
+            )
+
+
+@pytest.mark.supported(
+    only_if=lambda backend: backend.elliptic_curve_supported(ec.SM2()),
+    skip_message="SM2 curve is not supported by this backend",
+)
 class TestSM2EncryptDecrypt:
     def test_sm2_encrypt_decrypt_roundtrip(self):
         private_key = ec.generate_private_key(ec.SM2())
@@ -1098,8 +1170,6 @@ class TestSM2EncryptDecrypt:
             key2.decrypt(ciphertext)
 
     def test_non_sm2_encrypt_decrypt_unsupported(self):
-        from cryptography.exceptions import UnsupportedAlgorithm
-
         p256 = ec.generate_private_key(ec.SECP256R1())
         with pytest.raises(UnsupportedAlgorithm):
             p256.public_key().encrypt(b"abc")
@@ -1119,13 +1189,16 @@ class TestSM2EncryptDecrypt:
             assert len(ct) == 1 + 64 + 32 + len(pt)
             # Also verify unprefixed raw ciphertext (without leading 0x04)
             assert private_key.decrypt(ct[1:], mode=mode) == pt
+            # Invalid curve point in raw ciphertext fails cleanly
+            with pytest.raises(ValueError, match="Decryption failed"):
+                private_key.decrypt(b"\x04" + b"\x00" * 100, mode=mode)
         assert private_key.decrypt(ct, mode=mode) == pt
 
     def test_sm2_c1c3c2_c1c2c3_cross_conversion(self):
         private_key = ec.generate_private_key(ec.SM2())
         pt = b"cross format check"
         ct_c1c3c2 = private_key.public_key().encrypt(pt, mode="c1c3c2")
-        # Rearrange 04 || C1(64) || C3(32) || C2 -> 04 || C1(64) || C2 || C3(32)
+        # Rearrange 04||C1(64)||C3(32)||C2 -> 04||C1(64)||C2||C3(32)
         c1 = ct_c1c3c2[:65]
         c3 = ct_c1c3c2[65:97]
         c2 = ct_c1c3c2[97:]
@@ -1139,6 +1212,12 @@ class TestSM2EncryptDecrypt:
         with pytest.raises(ValueError, match="Decryption failed"):
             private_key.decrypt(b"")
         with pytest.raises(ValueError, match="mode must be"):
-            private_key.public_key().encrypt(b"abc", mode="unknown")
+            private_key.public_key().encrypt(
+                b"abc",
+                mode="unknown",  # type: ignore[arg-type]
+            )
         with pytest.raises(ValueError, match="mode must be"):
-            private_key.decrypt(b"abc", mode="unknown")
+            private_key.decrypt(
+                b"abc",
+                mode="unknown",  # type: ignore[arg-type]
+            )

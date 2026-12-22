@@ -12,9 +12,9 @@ __all__ = [
     "AESGCMSIV",
     "AESOCB3",
     "AESSIV",
-    "ChaCha20Poly1305",
     "SM4CCM",
     "SM4GCM",
+    "ChaCha20Poly1305",
 ]
 
 AESGCM = rust_openssl.aead.AESGCM

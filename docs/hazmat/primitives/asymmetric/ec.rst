@@ -422,7 +422,7 @@ All named curves are instances of :class:`EllipticCurve`.
     This 256-bit curve is mandated for use in Chinese commercial cryptography
     applications. SM2 keys use a different OpenSSL key type than standard EC
     keys, and signing with SM2 automatically applies the Z-value preprocessing
-    required by the GM/T 0003 standard. Requires OpenSSL 1.1.1+.
+    required by the GM/T 0003 standard. Requires OpenSSL 3.0+.
 
     See :doc:`sm2` for detailed usage, including X.509 certificates, CRL, and
     OCSP with SM2.

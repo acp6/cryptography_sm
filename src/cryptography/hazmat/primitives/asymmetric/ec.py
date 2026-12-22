@@ -104,7 +104,12 @@ class EllipticCurvePrivateKey(metaclass=abc.ABCMeta):
         Signs the data
         """
 
-    def decrypt(self, ciphertext: utils.Buffer, *, mode: str = "der") -> bytes:
+    def decrypt(
+        self,
+        ciphertext: utils.Buffer,
+        *,
+        mode: typing.Literal["der", "c1c3c2", "c1c2c3"] = "der",
+    ) -> bytes:
         """
         Decrypts the ciphertext (supported for SM2 keys).
         """
@@ -186,7 +191,12 @@ class EllipticCurvePublicKey(metaclass=abc.ABCMeta):
         Verifies the signature of the data.
         """
 
-    def encrypt(self, plaintext: utils.Buffer, *, mode: str = "der") -> bytes:
+    def encrypt(
+        self,
+        plaintext: utils.Buffer,
+        *,
+        mode: typing.Literal["der", "c1c3c2", "c1c2c3"] = "der",
+    ) -> bytes:
         """
         Encrypts the plaintext (supported for SM2 keys).
         """

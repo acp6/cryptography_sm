@@ -2,6 +2,8 @@
 // 2.0, and the BSD License. See the LICENSE file in the root of this repository
 // for complete details.
 
+#[cfg(CRYPTOGRAPHY_OPENSSL_320_OR_GREATER)]
+use foreign_types_shared::ForeignTypeRef;
 use pyo3::types::{PyAnyMethods, PyBytesMethods};
 
 use crate::backend::hashes::Hash;
@@ -347,4 +349,45 @@ pub(crate) fn calculate_digest_and_algorithm<'p>(
     }
 
     Ok((data, algorithm))
+}
+
+#[cfg(CRYPTOGRAPHY_OPENSSL_320_OR_GREATER)]
+extern "C" {
+    fn OSSL_PARAM_construct_utf8_string(
+        key: *const std::ffi::c_char,
+        buf: *mut std::ffi::c_char,
+        bsize: usize,
+    ) -> openssl_sys::OSSL_PARAM;
+}
+
+#[cfg(CRYPTOGRAPHY_OPENSSL_320_OR_GREATER)]
+pub(crate) fn set_eddsa_params<T>(
+    pkey_ctx: &mut openssl::pkey_ctx::PkeyCtxRef<T>,
+    instance: &std::ffi::CStr,
+    context: Option<&[u8]>,
+) -> CryptographyResult<()> {
+    // SAFETY: `instance` and `context` remain alive across `EVP_PKEY_CTX_set_params`,
+    // and `params` is properly terminated with `OSSL_PARAM_construct_end()`.
+    unsafe {
+        let mut params = [
+            OSSL_PARAM_construct_utf8_string(
+                c"instance".as_ptr(),
+                instance.as_ptr() as *mut std::ffi::c_char,
+                0,
+            ),
+            openssl_sys::OSSL_PARAM_construct_end(),
+            openssl_sys::OSSL_PARAM_construct_end(),
+        ];
+        if let Some(ctx) = context {
+            params[1] = openssl_sys::OSSL_PARAM_construct_octet_string(
+                c"context-string".as_ptr(),
+                ctx.as_ptr() as *mut std::ffi::c_void,
+                ctx.len(),
+            );
+        }
+        if openssl_sys::EVP_PKEY_CTX_set_params(pkey_ctx.as_ptr(), params.as_ptr()) != 1 {
+            return Err(CryptographyError::from(openssl::error::ErrorStack::get()));
+        }
+    }
+    Ok(())
 }

@@ -681,6 +681,14 @@ fn compute_pkcs7_signature_algorithm<'p>(
     // For RSA signatures (with no PSS padding), the OID is always the same no matter the
     // digest algorithm. See RFC 3370 (section 3.2).
     if key_type == x509::sign::KeyType::Rsa && !has_pss_padding {
+        let hash_name = hash_algorithm
+            .getattr(pyo3::intern!(py, "name"))?
+            .extract::<pyo3::pybacked::PyBackedStr>()?;
+        if &*hash_name == "sm3" {
+            return Err(exceptions::UnsupportedAlgorithm::new_err(
+                "SM3 hash is only supported with SM2 keys",
+            ));
+        }
         Ok(common::AlgorithmIdentifier {
             oid: asn1::DefinedByMarker::marker(),
             params: common::AlgorithmParameters::Rsa(Some(())),

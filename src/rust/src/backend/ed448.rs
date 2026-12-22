@@ -2,54 +2,12 @@
 // 2.0, and the BSD License. See the LICENSE file in the root of this repository
 // for complete details.
 
-#[cfg(CRYPTOGRAPHY_OPENSSL_320_OR_GREATER)]
-use foreign_types_shared::ForeignTypeRef;
-
 use crate::backend::utils;
 use crate::buf::CffiBuf;
 use crate::error::{CryptographyError, CryptographyResult};
 use crate::exceptions;
 
 const MAX_CONTEXT_BYTES: usize = 255;
-
-#[cfg(CRYPTOGRAPHY_OPENSSL_320_OR_GREATER)]
-extern "C" {
-    fn OSSL_PARAM_construct_utf8_string(
-        key: *const std::ffi::c_char,
-        buf: *mut std::ffi::c_char,
-        bsize: usize,
-    ) -> openssl_sys::OSSL_PARAM;
-}
-
-#[cfg(CRYPTOGRAPHY_OPENSSL_320_OR_GREATER)]
-fn set_ed448_params<T>(
-    pkey_ctx: &mut openssl::pkey_ctx::PkeyCtxRef<T>,
-    instance: &std::ffi::CStr,
-    context: Option<&[u8]>,
-) -> CryptographyResult<()> {
-    unsafe {
-        let mut params = [
-            OSSL_PARAM_construct_utf8_string(
-                c"instance".as_ptr(),
-                instance.as_ptr() as *mut std::ffi::c_char,
-                0,
-            ),
-            openssl_sys::OSSL_PARAM_construct_end(),
-            openssl_sys::OSSL_PARAM_construct_end(),
-        ];
-        if let Some(ctx) = context {
-            params[1] = openssl_sys::OSSL_PARAM_construct_octet_string(
-                c"context-string".as_ptr(),
-                ctx.as_ptr() as *mut std::ffi::c_void,
-                ctx.len(),
-            );
-        }
-        if openssl_sys::EVP_PKEY_CTX_set_params(pkey_ctx.as_ptr(), params.as_ptr()) != 1 {
-            return Err(CryptographyError::from(openssl::error::ErrorStack::get()));
-        }
-    }
-    Ok(())
-}
 
 #[pyo3::pyclass(frozen, module = "cryptography.hazmat.bindings._rust.openssl.ed448")]
 pub(crate) struct Ed448PrivateKey {
@@ -84,6 +42,8 @@ pub(crate) fn public_key_from_pkey(
     }
 }
 
+// We don't reject all-zeros keys -- there's no threat model in which accepting
+// them is a risk.
 #[pyo3::pyfunction]
 fn from_private_bytes(data: CffiBuf<'_>) -> pyo3::PyResult<Ed448PrivateKey> {
     let pkey =
@@ -143,7 +103,7 @@ impl Ed448PrivateKey {
             let sig = py.detach(|| -> CryptographyResult<Vec<u8>> {
                 let mut md_ctx = openssl::md_ctx::MdCtx::new()?;
                 let pkey_ctx = md_ctx.digest_sign_init(None, &self.pkey)?;
-                set_ed448_params(pkey_ctx, instance, ctx_bytes)?;
+                utils::set_eddsa_params(pkey_ctx, instance, ctx_bytes)?;
                 let mut sig = vec![];
                 md_ctx.digest_sign_to_vec(data_bytes, &mut sig)?;
                 Ok(sig)
@@ -244,7 +204,7 @@ impl Ed448PublicKey {
                 py.detach(|| -> CryptographyResult<bool> {
                     let mut md_ctx = openssl::md_ctx::MdCtx::new()?;
                     let pkey_ctx = md_ctx.digest_verify_init(None, &self.pkey)?;
-                    set_ed448_params(pkey_ctx, instance, ctx_bytes)?;
+                    utils::set_eddsa_params(pkey_ctx, instance, ctx_bytes)?;
                     Ok(md_ctx.digest_verify(data_bytes, sig_bytes).unwrap_or(false))
                 })?
             }

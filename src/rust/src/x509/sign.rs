@@ -39,6 +39,7 @@ pub(crate) enum KeyType {
     Rsa,
     Dsa,
     Ec,
+    Sm2,
     Ed25519,
     Ed448,
     MlDsa44,
@@ -68,7 +69,15 @@ pub(crate) fn identify_key_type(
     } else if private_key.is_instance(&types::DSA_PRIVATE_KEY.get(py)?)? {
         Ok(KeyType::Dsa)
     } else if private_key.is_instance(&types::ELLIPTIC_CURVE_PRIVATE_KEY.get(py)?)? {
-        Ok(KeyType::Ec)
+        let curve_name = private_key
+            .getattr(pyo3::intern!(py, "curve"))?
+            .getattr(pyo3::intern!(py, "name"))?
+            .extract::<pyo3::pybacked::PyBackedStr>()?;
+        if &*curve_name == "sm2" {
+            Ok(KeyType::Sm2)
+        } else {
+            Ok(KeyType::Ec)
+        }
     } else if private_key.is_instance(&types::ED25519_PRIVATE_KEY.get(py)?)? {
         Ok(KeyType::Ed25519)
     } else if private_key.is_instance(&types::ED448_PRIVATE_KEY.get(py)?)? {
@@ -157,6 +166,11 @@ pub(crate) fn compute_signature_algorithm<'p>(
     // If this is RSA-PSS we need to compute the signature algorithm from the
     // parameters provided in rsa_padding.
     if rsa_padding.is_instance(&types::PSS.get(py)?)? {
+        if matches!(hash_type, HashType::Sm3) {
+            return Err(exceptions::UnsupportedAlgorithm::new_err(
+                "SM3 hash is only supported with SM2 keys",
+            ));
+        }
         let hash_alg_params = identify_alg_params_for_hash_type(hash_type)?;
         let hash_algorithm_id = common::AlgorithmIdentifier {
             oid: asn1::DefinedByMarker::marker(),
@@ -168,6 +182,11 @@ pub(crate) fn compute_signature_algorithm<'p>(
             .getattr(pyo3::intern!(py, "_mgf"))?
             .getattr(pyo3::intern!(py, "_algorithm"))?;
         let mgf_hash_type = identify_hash_type(py, py_mgf_alg)?;
+        if matches!(mgf_hash_type, HashType::Sm3) {
+            return Err(exceptions::UnsupportedAlgorithm::new_err(
+                "SM3 hash is only supported with SM2 keys",
+            ));
+        }
         let mgf_alg = common::AlgorithmIdentifier {
             oid: asn1::DefinedByMarker::marker(),
             params: identify_alg_params_for_hash_type(mgf_hash_type)?,
@@ -253,10 +272,16 @@ pub(crate) fn compute_signature_algorithm<'p>(
             oid: asn1::DefinedByMarker::marker(),
             params: common::AlgorithmParameters::EcDsaWithSha3_512,
         }),
-        (KeyType::Ec, HashType::Sm3) => Ok(common::AlgorithmIdentifier {
+        (KeyType::Sm2, HashType::Sm3) => Ok(common::AlgorithmIdentifier {
             oid: asn1::DefinedByMarker::marker(),
             params: common::AlgorithmParameters::Sm2WithSm3(None),
         }),
+        (KeyType::Sm2, HashType::None) => Err(pyo3::exceptions::PyTypeError::new_err(
+            "Algorithm must be a registered hash algorithm, not None.",
+        )),
+        (KeyType::Sm2, _) => Err(exceptions::UnsupportedAlgorithm::new_err(
+            "SM2 keys only support SM3 hash for signatures",
+        )),
 
         (KeyType::Rsa, HashType::Sha224) => Ok(common::AlgorithmIdentifier {
             oid: asn1::DefinedByMarker::marker(),
@@ -313,11 +338,9 @@ pub(crate) fn compute_signature_algorithm<'p>(
         ) => Err(exceptions::UnsupportedAlgorithm::new_err(
             "SHA3 hashes are not supported with DSA keys",
         )),
-        (KeyType::Rsa | KeyType::Dsa, HashType::Sm3) => {
-            Err(exceptions::UnsupportedAlgorithm::new_err(
-                "SM3 hash is not supported with RSA or DSA keys",
-            ))
-        }
+        (KeyType::Ec | KeyType::Rsa | KeyType::Dsa, HashType::Sm3) => Err(
+            exceptions::UnsupportedAlgorithm::new_err("SM3 hash is only supported with SM2 keys"),
+        ),
         (_, HashType::None) => Err(pyo3::exceptions::PyTypeError::new_err(
             "Algorithm must be a registered hash algorithm, not None.",
         )),
@@ -340,7 +363,7 @@ pub(crate) fn sign_data<'p>(
         | KeyType::MlDsa44
         | KeyType::MlDsa65
         | KeyType::MlDsa87 => private_key.call_method1(pyo3::intern!(py, "sign"), (data,))?,
-        KeyType::Ec => {
+        KeyType::Ec | KeyType::Sm2 => {
             let ecdsa = types::ECDSA
                 .get(py)?
                 .call1((hash_algorithm, ecdsa_deterministic.unwrap_or(false)))?;
@@ -387,7 +410,7 @@ pub(crate) fn verify_signature_with_signature_algorithm<'p>(
         | KeyType::MlDsa87 => {
             issuer_public_key.call_method1(pyo3::intern!(py, "verify"), (signature, data))?
         }
-        KeyType::Ec => issuer_public_key.call_method1(
+        KeyType::Ec | KeyType::Sm2 => issuer_public_key.call_method1(
             pyo3::intern!(py, "verify"),
             (signature, data, py_signature_algorithm_parameters),
         )?,
@@ -417,7 +440,15 @@ pub(crate) fn identify_public_key_type(
     } else if public_key.is_instance(&types::DSA_PUBLIC_KEY.get(py)?)? {
         Ok(KeyType::Dsa)
     } else if public_key.is_instance(&types::ELLIPTIC_CURVE_PUBLIC_KEY.get(py)?)? {
-        Ok(KeyType::Ec)
+        let curve_name = public_key
+            .getattr(pyo3::intern!(py, "curve"))?
+            .getattr(pyo3::intern!(py, "name"))?
+            .extract::<pyo3::pybacked::PyBackedStr>()?;
+        if &*curve_name == "sm2" {
+            Ok(KeyType::Sm2)
+        } else {
+            Ok(KeyType::Ec)
+        }
     } else if public_key.is_instance(&types::ED25519_PUBLIC_KEY.get(py)?)? {
         Ok(KeyType::Ed25519)
     } else if public_key.is_instance(&types::ED448_PUBLIC_KEY.get(py)?)? {
@@ -456,8 +487,8 @@ fn identify_key_type_for_algorithm_params(
         | common::AlgorithmParameters::EcDsaWithSha3_224
         | common::AlgorithmParameters::EcDsaWithSha3_256
         | common::AlgorithmParameters::EcDsaWithSha3_384
-        | common::AlgorithmParameters::EcDsaWithSha3_512
-        | common::AlgorithmParameters::Sm2WithSm3(..) => Ok(KeyType::Ec),
+        | common::AlgorithmParameters::EcDsaWithSha3_512 => Ok(KeyType::Ec),
+        common::AlgorithmParameters::Sm2WithSm3(..) => Ok(KeyType::Sm2),
         common::AlgorithmParameters::Ed25519 => Ok(KeyType::Ed25519),
         common::AlgorithmParameters::Ed448 => Ok(KeyType::Ed448),
         common::AlgorithmParameters::MlDsa44 => Ok(KeyType::MlDsa44),
@@ -648,10 +679,7 @@ mod tests {
             (&common::AlgorithmParameters::DsaWithSha256, KeyType::Dsa),
             (&common::AlgorithmParameters::DsaWithSha384, KeyType::Dsa),
             (&common::AlgorithmParameters::DsaWithSha512, KeyType::Dsa),
-            (
-                &common::AlgorithmParameters::Sm2WithSm3(None),
-                KeyType::Ec,
-            ),
+            (&common::AlgorithmParameters::Sm2WithSm3(None), KeyType::Sm2),
         ] {
             assert_eq!(
                 identify_key_type_for_algorithm_params(params).unwrap(),
@@ -702,10 +730,7 @@ mod tests {
                 HashType::Sha3_512,
                 common::AlgorithmParameters::Sha3_512Nist(Some(())),
             ),
-            (
-                HashType::Sm3,
-                common::AlgorithmParameters::Sm3(Some(())),
-            ),
+            (HashType::Sm3, common::AlgorithmParameters::Sm3(Some(()))),
         ] {
             assert_eq!(identify_alg_params_for_hash_type(hash).unwrap(), params);
         }

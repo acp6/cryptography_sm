@@ -2,54 +2,12 @@
 // 2.0, and the BSD License. See the LICENSE file in the root of this repository
 // for complete details.
 
-#[cfg(CRYPTOGRAPHY_OPENSSL_320_OR_GREATER)]
-use foreign_types_shared::ForeignTypeRef;
-
 use crate::backend::utils;
 use crate::buf::CffiBuf;
 use crate::error::{CryptographyError, CryptographyResult};
 use crate::exceptions;
 
 const MAX_CONTEXT_BYTES: usize = 255;
-
-#[cfg(CRYPTOGRAPHY_OPENSSL_320_OR_GREATER)]
-extern "C" {
-    fn OSSL_PARAM_construct_utf8_string(
-        key: *const std::ffi::c_char,
-        buf: *mut std::ffi::c_char,
-        bsize: usize,
-    ) -> openssl_sys::OSSL_PARAM;
-}
-
-#[cfg(CRYPTOGRAPHY_OPENSSL_320_OR_GREATER)]
-fn set_ed25519_params<T>(
-    pkey_ctx: &mut openssl::pkey_ctx::PkeyCtxRef<T>,
-    instance: &std::ffi::CStr,
-    context: Option<&[u8]>,
-) -> CryptographyResult<()> {
-    unsafe {
-        let mut params = [
-            OSSL_PARAM_construct_utf8_string(
-                c"instance".as_ptr(),
-                instance.as_ptr() as *mut std::ffi::c_char,
-                0,
-            ),
-            openssl_sys::OSSL_PARAM_construct_end(),
-            openssl_sys::OSSL_PARAM_construct_end(),
-        ];
-        if let Some(ctx) = context {
-            params[1] = openssl_sys::OSSL_PARAM_construct_octet_string(
-                c"context-string".as_ptr(),
-                ctx.as_ptr() as *mut std::ffi::c_void,
-                ctx.len(),
-            );
-        }
-        if openssl_sys::EVP_PKEY_CTX_set_params(pkey_ctx.as_ptr(), params.as_ptr()) != 1 {
-            return Err(CryptographyError::from(openssl::error::ErrorStack::get()));
-        }
-    }
-    Ok(())
-}
 
 #[pyo3::pyclass(frozen, module = "cryptography.hazmat.bindings._rust.openssl.ed25519")]
 pub(crate) struct Ed25519PrivateKey {
@@ -148,6 +106,14 @@ impl Ed25519PrivateKey {
 
         #[cfg(CRYPTOGRAPHY_OPENSSL_320_OR_GREATER)]
         {
+            if !prehashed && cryptography_openssl::fips::is_enabled() {
+                return Err(CryptographyError::from(
+                    exceptions::UnsupportedAlgorithm::new_err((
+                        "Ed25519ctx is not supported in FIPS mode",
+                        exceptions::Reasons::UNSUPPORTED_PUBLIC_KEY_ALGORITHM,
+                    )),
+                ));
+            }
             let instance = if prehashed {
                 c"Ed25519ph"
             } else {
@@ -158,7 +124,7 @@ impl Ed25519PrivateKey {
             let sig = py.detach(|| -> CryptographyResult<Vec<u8>> {
                 let mut md_ctx = openssl::md_ctx::MdCtx::new()?;
                 let pkey_ctx = md_ctx.digest_sign_init(None, &self.pkey)?;
-                set_ed25519_params(pkey_ctx, instance, ctx_bytes)?;
+                utils::set_eddsa_params(pkey_ctx, instance, ctx_bytes)?;
                 let mut sig = vec![];
                 md_ctx.digest_sign_to_vec(data_bytes, &mut sig)?;
                 Ok(sig)
@@ -259,6 +225,14 @@ impl Ed25519PublicKey {
         } else {
             #[cfg(CRYPTOGRAPHY_OPENSSL_320_OR_GREATER)]
             {
+                if !prehashed && cryptography_openssl::fips::is_enabled() {
+                    return Err(CryptographyError::from(
+                        exceptions::UnsupportedAlgorithm::new_err((
+                            "Ed25519ctx is not supported in FIPS mode",
+                            exceptions::Reasons::UNSUPPORTED_PUBLIC_KEY_ALGORITHM,
+                        )),
+                    ));
+                }
                 let instance = if prehashed {
                     c"Ed25519ph"
                 } else {
@@ -270,7 +244,7 @@ impl Ed25519PublicKey {
                 py.detach(|| -> CryptographyResult<bool> {
                     let mut md_ctx = openssl::md_ctx::MdCtx::new()?;
                     let pkey_ctx = md_ctx.digest_verify_init(None, &self.pkey)?;
-                    set_ed25519_params(pkey_ctx, instance, ctx_bytes)?;
+                    utils::set_eddsa_params(pkey_ctx, instance, ctx_bytes)?;
                     Ok(md_ctx.digest_verify(data_bytes, sig_bytes).unwrap_or(false))
                 })?
             }

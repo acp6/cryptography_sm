@@ -1049,7 +1049,7 @@ also support providing integrity for associated data which is not encrypted.
 
     .. classmethod:: generate_key()
 
-        Securely generates a random SM4-GCM key.
+        Securely generates a random SM4-CCM key.
 
         :returns bytes: The generated key.
 

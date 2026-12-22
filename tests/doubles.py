@@ -77,7 +77,14 @@ class DummyEd25519PublicKey(ed25519.Ed25519PublicKey):
     def public_bytes_raw(self) -> bytes:
         raise NotImplementedError
 
-    def verify(self, signature: Buffer, data: Buffer) -> None:
+    def verify(
+        self,
+        signature: Buffer,
+        data: Buffer,
+        *,
+        prehashed: bool = False,
+        context: Buffer | None = None,
+    ) -> None:
         raise NotImplementedError
 
     def __eq__(self, other: object) -> bool:

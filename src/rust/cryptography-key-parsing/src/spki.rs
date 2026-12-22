@@ -218,7 +218,11 @@ pub fn serialize_public_key(
                 point_bytes,
             )
         }
-        #[cfg(not(any(CRYPTOGRAPHY_IS_BORINGSSL, CRYPTOGRAPHY_IS_AWSLC)))]
+        #[cfg(not(any(
+            CRYPTOGRAPHY_IS_LIBRESSL,
+            CRYPTOGRAPHY_IS_BORINGSSL,
+            CRYPTOGRAPHY_IS_AWSLC
+        )))]
         openssl::pkey::Id::SM2 => {
             let ec = pkey.ec_key()?;
             let curve_oid = crate::ec::group_to_curve_oid(ec.group()).expect("Unknown curve");

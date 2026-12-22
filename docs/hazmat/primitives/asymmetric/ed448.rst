@@ -45,10 +45,20 @@ Key interfaces
 
         :returns: :class:`Ed448PublicKey`
 
-    .. method:: sign(data)
+    .. method:: sign(data, *, prehashed=False, context=None)
 
-        :param data: The data to sign.
+        :param data: The raw message data to sign. Even when
+            ``prehashed=True`` (RFC 8032 ``Ed448ph``), pass the raw message
+            rather than a pre-computed SHAKE256 digest; OpenSSL computes
+            ``SHAKE256(data, 64)`` internally.
         :type data: :term:`bytes-like`
+
+        :param bool prehashed: If ``True``, use RFC 8032 ``Ed448ph``
+            (requires OpenSSL 3.2+). Defaults to ``False``.
+
+        :param context: Optional context string of at most 255 bytes (requires
+            OpenSSL 3.2+).
+        :type context: :term:`bytes-like` or ``None``
 
         :returns bytes: The 114 byte signature.
 
@@ -145,13 +155,23 @@ Key interfaces
 
         :return bytes: Raw key.
 
-    .. method:: verify(signature, data)
+    .. method:: verify(signature, data, *, prehashed=False, context=None)
 
         :param signature: The signature to verify.
         :type signature: :term:`bytes-like`
 
-        :param data: The data to verify.
+        :param data: The raw message data to verify. Even when
+            ``prehashed=True`` (RFC 8032 ``Ed448ph``), pass the raw message
+            rather than a pre-computed SHAKE256 digest; OpenSSL computes
+            ``SHAKE256(data, 64)`` internally.
         :type data: :term:`bytes-like`
+
+        :param bool prehashed: If ``True``, verify an RFC 8032 ``Ed448ph``
+            signature (requires OpenSSL 3.2+). Defaults to ``False``.
+
+        :param context: Optional context string of at most 255 bytes (requires
+            OpenSSL 3.2+).
+        :type context: :term:`bytes-like` or ``None``
 
         :returns: None
         :raises cryptography.exceptions.InvalidSignature: Raised when the

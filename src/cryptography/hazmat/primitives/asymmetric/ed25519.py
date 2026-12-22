@@ -44,6 +44,12 @@ class Ed25519PublicKey(metaclass=abc.ABCMeta):
     ) -> None:
         """
         Verify the signature.
+
+        When ``prehashed=True``, uses the RFC 8032 Ed25519ph (HashEdDSA)
+        variant; ``data`` must still be the raw message (SHA-512 is computed
+        internally by OpenSSL). ``context`` is an optional context string of
+        at most 255 bytes (must be non-empty for Ed25519ctx when
+        ``prehashed=False``).
         """
 
     @abc.abstractmethod
@@ -111,6 +117,12 @@ class Ed25519PrivateKey(metaclass=abc.ABCMeta):
     ) -> bytes:
         """
         Signs the data.
+
+        When ``prehashed=True``, uses the RFC 8032 Ed25519ph (HashEdDSA)
+        variant; ``data`` must still be the raw message (SHA-512 is computed
+        internally by OpenSSL). ``context`` is an optional context string of
+        at most 255 bytes (must be non-empty for Ed25519ctx when
+        ``prehashed=False``).
         """
 
     @abc.abstractmethod

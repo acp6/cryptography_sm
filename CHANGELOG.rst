@@ -81,6 +81,17 @@ Changelog
 * Added :class:`~cryptography.hazmat.primitives.ciphers.aead.SM4GCM` and
   :class:`~cryptography.hazmat.primitives.ciphers.aead.SM4CCM` AEAD
   classes, which require an OpenSSL build with SM4 support.
+* Added SM2 public-key encryption and decryption (``der``, ``c1c3c2``, and
+  ``c1c2c3`` modes) via ``EllipticCurvePublicKey.encrypt`` and
+  ``EllipticCurvePrivateKey.decrypt``.
+* Added ``prehashed`` and ``context`` keyword arguments to
+  :meth:`~cryptography.hazmat.primitives.asymmetric.ed25519.Ed25519PrivateKey.sign`,
+  :meth:`~cryptography.hazmat.primitives.asymmetric.ed25519.Ed25519PublicKey.verify`,
+  :meth:`~cryptography.hazmat.primitives.asymmetric.ed448.Ed448PrivateKey.sign`,
+  and
+  :meth:`~cryptography.hazmat.primitives.asymmetric.ed448.Ed448PublicKey.verify`
+  for RFC 8032 Ed25519ph, Ed25519ctx, and Ed448ph support (requires OpenSSL
+  3.2+).
 * X.509 names now reject IA5String attributes containing non-ASCII
   characters when parsing and serializing.
 * :func:`~cryptography.hazmat.primitives.serialization.load_der_private_key`

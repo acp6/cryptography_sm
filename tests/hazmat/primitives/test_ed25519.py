@@ -12,6 +12,7 @@ import typing
 import pytest
 
 from cryptography.exceptions import InvalidSignature
+from cryptography.hazmat.bindings._rust import openssl as rust_openssl
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import (
     Ed25519PrivateKey,
@@ -337,6 +338,10 @@ def test_private_key_deepcopy():
     assert key1 == key2
 
 
+@pytest.mark.supported(
+    only_if=lambda backend: rust_openssl.CRYPTOGRAPHY_OPENSSL_320_OR_GREATER,
+    skip_message="Requires OpenSSL 3.2 or greater",
+)
 class TestEd25519PrehashedAndContext:
     def test_ed25519ph_rfc8032(self):
         key = Ed25519PrivateKey.from_private_bytes(
@@ -354,6 +359,10 @@ class TestEd25519PrehashedAndContext:
         with pytest.raises(InvalidSignature):
             key.public_key().verify(sig, b"abc")
 
+    @pytest.mark.supported(
+        only_if=lambda backend: not backend._fips_enabled,
+        skip_message="Ed25519ctx is not supported in FIPS mode",
+    )
     def test_ed25519ctx_rfc8032(self):
         key = Ed25519PrivateKey.from_private_bytes(
             bytes.fromhex(

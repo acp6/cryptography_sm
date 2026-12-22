@@ -882,11 +882,6 @@ impl AesGcm {
 }
 
 // NO-COVERAGE-START
-#[cfg(not(any(
-    CRYPTOGRAPHY_IS_LIBRESSL,
-    CRYPTOGRAPHY_IS_BORINGSSL,
-    CRYPTOGRAPHY_IS_AWSLC
-)))]
 #[pyo3::pyclass(
     frozen,
     module = "cryptography.hazmat.bindings._rust.openssl.aead",
@@ -897,11 +892,6 @@ struct Sm4Gcm {
     ctx: EvpCipherAead,
 }
 
-#[cfg(not(any(
-    CRYPTOGRAPHY_IS_LIBRESSL,
-    CRYPTOGRAPHY_IS_BORINGSSL,
-    CRYPTOGRAPHY_IS_AWSLC
-)))]
 #[pyo3::pymethods]
 impl Sm4Gcm {
     #[new]
@@ -913,24 +903,49 @@ impl Sm4Gcm {
             ));
         }
 
-        let cipher = openssl::cipher::Cipher::fetch(None, "sm4-gcm", None).map_err(|_| {
-            exceptions::UnsupportedAlgorithm::new_err((
-                "SM4-GCM is not supported by this version of OpenSSL",
-                exceptions::Reasons::UNSUPPORTED_CIPHER,
-            ))
-        })?;
+        cfg_if::cfg_if! {
+            if #[cfg(any(
+                CRYPTOGRAPHY_IS_LIBRESSL,
+                CRYPTOGRAPHY_IS_BORINGSSL,
+                CRYPTOGRAPHY_IS_AWSLC
+            ))] {
+                _ = key;
+                Err(CryptographyError::from(
+                    exceptions::UnsupportedAlgorithm::new_err((
+                        "SM4-GCM is not supported by this version of OpenSSL",
+                        exceptions::Reasons::UNSUPPORTED_CIPHER,
+                    )),
+                ))
+            } else {
+                if cryptography_openssl::fips::is_enabled() {
+                    return Err(CryptographyError::from(
+                        exceptions::UnsupportedAlgorithm::new_err((
+                            "SM4-GCM is not supported by this version of OpenSSL",
+                            exceptions::Reasons::UNSUPPORTED_CIPHER,
+                        )),
+                    ));
+                }
 
-        Ok(Sm4Gcm {
-            ctx: EvpCipherAead::new(
-                py,
-                AeadCipher::Fetched(cipher),
-                key,
-                16,
-                false,
-                false,
-                KeySchedule::DirectionIndependent,
-            )?,
-        })
+                let cipher = openssl::cipher::Cipher::fetch(None, "sm4-gcm", None).map_err(|_| {
+                    exceptions::UnsupportedAlgorithm::new_err((
+                        "SM4-GCM is not supported by this version of OpenSSL",
+                        exceptions::Reasons::UNSUPPORTED_CIPHER,
+                    ))
+                })?;
+
+                Ok(Sm4Gcm {
+                    ctx: EvpCipherAead::new(
+                        py,
+                        AeadCipher::Fetched(cipher),
+                        key,
+                        16,
+                        false,
+                        false,
+                        KeySchedule::DirectionIndependent,
+                    )?,
+                })
+            }
+        }
     }
 
     #[staticmethod]
@@ -1310,11 +1325,6 @@ impl AesCcm {
 }
 
 // NO-COVERAGE-START
-#[cfg(not(any(
-    CRYPTOGRAPHY_IS_LIBRESSL,
-    CRYPTOGRAPHY_IS_BORINGSSL,
-    CRYPTOGRAPHY_IS_AWSLC
-)))]
 #[pyo3::pyclass(
     frozen,
     module = "cryptography.hazmat.bindings._rust.openssl.aead",
@@ -1326,11 +1336,6 @@ struct Sm4Ccm {
     tag_length: usize,
 }
 
-#[cfg(not(any(
-    CRYPTOGRAPHY_IS_LIBRESSL,
-    CRYPTOGRAPHY_IS_BORINGSSL,
-    CRYPTOGRAPHY_IS_AWSLC
-)))]
 #[pyo3::pymethods]
 impl Sm4Ccm {
     #[new]
@@ -1353,25 +1358,50 @@ impl Sm4Ccm {
             ));
         }
 
-        let cipher = openssl::cipher::Cipher::fetch(None, "sm4-ccm", None).map_err(|_| {
-            exceptions::UnsupportedAlgorithm::new_err((
-                "SM4-CCM is not supported by this version of OpenSSL",
-                exceptions::Reasons::UNSUPPORTED_CIPHER,
-            ))
-        })?;
+        cfg_if::cfg_if! {
+            if #[cfg(any(
+                CRYPTOGRAPHY_IS_LIBRESSL,
+                CRYPTOGRAPHY_IS_BORINGSSL,
+                CRYPTOGRAPHY_IS_AWSLC
+            ))] {
+                _ = key;
+                Err(CryptographyError::from(
+                    exceptions::UnsupportedAlgorithm::new_err((
+                        "SM4-CCM is not supported by this version of OpenSSL",
+                        exceptions::Reasons::UNSUPPORTED_CIPHER,
+                    )),
+                ))
+            } else {
+                if cryptography_openssl::fips::is_enabled() {
+                    return Err(CryptographyError::from(
+                        exceptions::UnsupportedAlgorithm::new_err((
+                            "SM4-CCM is not supported by this version of OpenSSL",
+                            exceptions::Reasons::UNSUPPORTED_CIPHER,
+                        )),
+                    ));
+                }
 
-        Ok(Sm4Ccm {
-            ctx: EvpCipherAead::new(
-                py,
-                AeadCipher::Fetched(cipher),
-                key,
-                tag_length,
-                false,
-                true,
-                KeySchedule::DirectionIndependent,
-            )?,
-            tag_length,
-        })
+                let cipher = openssl::cipher::Cipher::fetch(None, "sm4-ccm", None).map_err(|_| {
+                    exceptions::UnsupportedAlgorithm::new_err((
+                        "SM4-CCM is not supported by this version of OpenSSL",
+                        exceptions::Reasons::UNSUPPORTED_CIPHER,
+                    ))
+                })?;
+
+                Ok(Sm4Ccm {
+                    ctx: EvpCipherAead::new(
+                        py,
+                        AeadCipher::Fetched(cipher),
+                        key,
+                        tag_length,
+                        false,
+                        true,
+                        KeySchedule::DirectionIndependent,
+                    )?,
+                    tag_length,
+                })
+            }
+        }
     }
 
     #[staticmethod]
@@ -2160,13 +2190,5 @@ impl AesGcmSiv {
 #[pyo3::pymodule(gil_used = false)]
 pub(crate) mod aead {
     #[pymodule_export]
-    use super::{AesCcm, AesGcm, AesGcmSiv, AesOcb3, AesSiv, ChaCha20Poly1305};
-
-    #[cfg(not(any(
-        CRYPTOGRAPHY_IS_LIBRESSL,
-        CRYPTOGRAPHY_IS_BORINGSSL,
-        CRYPTOGRAPHY_IS_AWSLC
-    )))]
-    #[pymodule_export]
-    use super::{Sm4Ccm, Sm4Gcm};
+    use super::{AesCcm, AesGcm, AesGcmSiv, AesOcb3, AesSiv, ChaCha20Poly1305, Sm4Ccm, Sm4Gcm};
 }

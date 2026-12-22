@@ -344,10 +344,14 @@ class TestSM4GCMAEAD:
     def test_matches_cipher_interface(self):
         key = SM4GCM.generate_key()
         nonce = os.urandom(12)
-        encryptor = base.Cipher(algorithms.SM4(key), modes.GCM(nonce)).encryptor()
+        encryptor = base.Cipher(
+            algorithms.SM4(key), modes.GCM(nonce)
+        ).encryptor()
         encryptor.authenticate_additional_data(b"aad")
         ct = encryptor.update(b"hello") + encryptor.finalize()
-        assert SM4GCM(key).encrypt(nonce, b"hello", b"aad") == ct + encryptor.tag
+        assert (
+            SM4GCM(key).encrypt(nonce, b"hello", b"aad") == ct + encryptor.tag
+        )
 
     def test_roundtrip_no_aad(self):
         sm4gcm = SM4GCM(SM4GCM.generate_key())

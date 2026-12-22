@@ -53,6 +53,11 @@ class Ed448PublicKey(metaclass=abc.ABCMeta):
     ) -> None:
         """
         Verify the signature.
+
+        When ``prehashed=True``, uses the RFC 8032 Ed448ph (HashEdDSA)
+        variant; ``data`` must still be the raw message (SHAKE256-512 is
+        computed internally by OpenSSL). ``context`` is an optional context
+        string of at most 255 bytes.
         """
 
     @abc.abstractmethod
@@ -119,6 +124,11 @@ class Ed448PrivateKey(metaclass=abc.ABCMeta):
     ) -> bytes:
         """
         Signs the data.
+
+        When ``prehashed=True``, uses the RFC 8032 Ed448ph (HashEdDSA)
+        variant; ``data`` must still be the raw message (SHAKE256-512 is
+        computed internally by OpenSSL). ``context`` is an optional context
+        string of at most 255 bytes.
         """
 
     @abc.abstractmethod
