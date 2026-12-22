@@ -368,3 +368,45 @@ def test_private_key_deepcopy():
     key2 = copy.deepcopy(key1)
 
     assert key1 == key2
+
+
+class TestEd448PrehashedAndContext:
+    def test_ed448ph_rfc8032(self):
+        key = Ed448PrivateKey.from_private_bytes(
+            bytes.fromhex(
+                "833fe62409237b9d62ec77587520911e9a759cec1d19755b7da901b96dca3d42"
+                "ef7822e0d5104127dc05d6dbefde69e3ab2cec7c867c6e2c49"
+            )
+        )
+        expected = bytes.fromhex(
+            "822f6901f7480f3d5f562c592994d9693602875614483256505600bbc281ae38"
+            "1f54d6bce2ea911574932f52a4e6cadd78769375ec3ffd1b801a0d9b3f4030cd"
+            "433964b6457ea39476511214f97469b57dd32dbc560a9a94d00bff07620464a3"
+            "ad203df7dc7ce360c3cd3696d9d9fab90f00"
+        )
+        sig = key.sign(b"abc", prehashed=True)
+        assert sig == expected
+        key.public_key().verify(sig, b"abc", prehashed=True)
+        with pytest.raises(InvalidSignature):
+            key.public_key().verify(sig, b"abc")
+
+    def test_ed448_context(self):
+        key = Ed448PrivateKey.generate()
+        sig = key.sign(b"abc", context=b"ctx")
+        key.public_key().verify(sig, b"abc", context=b"ctx")
+        with pytest.raises(InvalidSignature):
+            key.public_key().verify(sig, b"abc", context=b"other")
+
+        sig_ph = key.sign(b"abc", prehashed=True, context=b"ctx")
+        key.public_key().verify(sig_ph, b"abc", prehashed=True, context=b"ctx")
+        with pytest.raises(InvalidSignature):
+            key.public_key().verify(
+                sig_ph, b"abc", prehashed=True, context=b"other"
+            )
+
+    def test_ed448_context_too_long(self):
+        key = Ed448PrivateKey.generate()
+        with pytest.raises(ValueError, match="255"):
+            key.sign(b"abc", context=b"x" * 256)
+        with pytest.raises(ValueError, match="255"):
+            key.public_key().verify(b"\x00" * 114, b"abc", context=b"x" * 256)

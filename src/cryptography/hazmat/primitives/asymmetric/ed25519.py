@@ -34,7 +34,14 @@ class Ed25519PublicKey(metaclass=abc.ABCMeta):
         """
 
     @abc.abstractmethod
-    def verify(self, signature: Buffer, data: Buffer) -> None:
+    def verify(
+        self,
+        signature: Buffer,
+        data: Buffer,
+        *,
+        prehashed: bool = False,
+        context: Buffer | None = None,
+    ) -> None:
         """
         Verify the signature.
         """
@@ -95,7 +102,13 @@ class Ed25519PrivateKey(metaclass=abc.ABCMeta):
         """
 
     @abc.abstractmethod
-    def sign(self, data: Buffer) -> bytes:
+    def sign(
+        self,
+        data: Buffer,
+        *,
+        prehashed: bool = False,
+        context: Buffer | None = None,
+    ) -> bytes:
         """
         Signs the data.
         """

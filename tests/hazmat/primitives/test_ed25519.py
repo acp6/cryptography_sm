@@ -335,3 +335,61 @@ def test_private_key_deepcopy():
     key2 = copy.deepcopy(key1)
 
     assert key1 == key2
+
+
+class TestEd25519PrehashedAndContext:
+    def test_ed25519ph_rfc8032(self):
+        key = Ed25519PrivateKey.from_private_bytes(
+            bytes.fromhex(
+                "833fe62409237b9d62ec77587520911e9a759cec1d19755b7da901b96dca3d42"
+            )
+        )
+        expected = bytes.fromhex(
+            "98a70222f0b8121aa9d30f813d683f809e462b469c7ff87639499bb94e6dae41"
+            "31f85042463c2a355a2003d062adf5aaa10b8c61e636062aaad11c2a26083406"
+        )
+        sig = key.sign(b"abc", prehashed=True)
+        assert sig == expected
+        key.public_key().verify(sig, b"abc", prehashed=True)
+        with pytest.raises(InvalidSignature):
+            key.public_key().verify(sig, b"abc")
+
+    def test_ed25519ctx_rfc8032(self):
+        key = Ed25519PrivateKey.from_private_bytes(
+            bytes.fromhex(
+                "0305334e381af78f141cb666f6199f57bc3495335a256a95bd2a55bf546663f6"
+            )
+        )
+        msg = bytes.fromhex("f726936d19c800494e3fdaff20b276a8")
+        expected = bytes.fromhex(
+            "55a4cc2f70a54e04288c5f4cd1e45a7bb520b36292911876cada7323198dd87a"
+            "8b36950b95130022907a7fb7c4e9b2d5f6cca685a587b4b21f4b888e4e7edb0d"
+        )
+        sig = key.sign(msg, context=b"foo")
+        assert sig == expected
+        key.public_key().verify(sig, msg, context=b"foo")
+        with pytest.raises(InvalidSignature):
+            key.public_key().verify(sig, msg, context=b"bar")
+
+    def test_ed25519_context_too_long(self):
+        key = Ed25519PrivateKey.generate()
+        with pytest.raises(ValueError, match="255"):
+            key.sign(b"abc", context=b"x" * 256)
+        with pytest.raises(ValueError, match="255"):
+            key.public_key().verify(b"\x00" * 64, b"abc", context=b"x" * 256)
+
+    def test_ed25519ctx_empty_context_rejected(self):
+        key = Ed25519PrivateKey.generate()
+        with pytest.raises(ValueError, match="non-empty"):
+            key.sign(b"abc", context=b"")
+        with pytest.raises(ValueError, match="non-empty"):
+            key.public_key().verify(b"\x00" * 64, b"abc", context=b"")
+
+    def test_ed25519ph_with_context(self):
+        key = Ed25519PrivateKey.generate()
+        sig = key.sign(b"abc", prehashed=True, context=b"ctx")
+        key.public_key().verify(sig, b"abc", prehashed=True, context=b"ctx")
+        with pytest.raises(InvalidSignature):
+            key.public_key().verify(
+                sig, b"abc", prehashed=True, context=b"other"
+            )

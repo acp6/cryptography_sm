@@ -346,6 +346,64 @@ impl ECPrivateKey {
         Ok(pyo3::types::PyBytes::new(py, &sig))
     }
 
+    #[pyo3(signature = (ciphertext, *, mode="der"))]
+    fn decrypt<'p>(
+        &self,
+        py: pyo3::Python<'p>,
+        ciphertext: CffiBuf<'_>,
+        mode: &str,
+    ) -> CryptographyResult<pyo3::Bound<'p, pyo3::types::PyBytes>> {
+        #[cfg(not(any(CRYPTOGRAPHY_IS_BORINGSSL, CRYPTOGRAPHY_IS_AWSLC)))]
+        {
+            let curve_name = self
+                .curve
+                .bind(py)
+                .getattr(pyo3::intern!(py, "name"))?
+                .extract::<pyo3::pybacked::PyBackedStr>()?;
+            if &*curve_name == "sm2" {
+                let sm2_mode = Sm2CipherMode::parse(mode)?;
+                let ct_bytes = ciphertext.as_bytes();
+                if ct_bytes.is_empty() {
+                    return Err(CryptographyError::from(
+                        pyo3::exceptions::PyValueError::new_err("Decryption failed."),
+                    ));
+                }
+                let candidates: Vec<Vec<u8>> = match sm2_mode {
+                    Sm2CipherMode::Der => vec![ct_bytes.to_vec()],
+                    Sm2CipherMode::C1C3C2 => sm2_raw_candidates_to_der(ct_bytes, true)?,
+                    Sm2CipherMode::C1C2C3 => sm2_raw_candidates_to_der(ct_bytes, false)?,
+                };
+                let plaintext = py
+                    .detach(|| -> Result<Vec<u8>, ()> {
+                        for der_ct in &candidates {
+                            let res = (|| -> Result<Vec<u8>, openssl::error::ErrorStack> {
+                                let mut decrypter = openssl::pkey_ctx::PkeyCtx::new(&self.pkey)?;
+                                decrypter.decrypt_init()?;
+                                let mut out = vec![];
+                                decrypter.decrypt_to_vec(der_ct, &mut out)?;
+                                Ok(out)
+                            })();
+                            if let Ok(pt) = res {
+                                return Ok(pt);
+                            }
+                        }
+                        Err(())
+                    })
+                    .map_err(|_| {
+                        pyo3::exceptions::PyValueError::new_err("Decryption failed.")
+                    })?;
+                return Ok(pyo3::types::PyBytes::new(py, &plaintext));
+            }
+        }
+        let _ = mode;
+        Err(CryptographyError::from(
+            exceptions::UnsupportedAlgorithm::new_err((
+                "Elliptic curve decryption is only supported for SM2",
+                exceptions::Reasons::UNSUPPORTED_PUBLIC_KEY_ALGORITHM,
+            )),
+        ))
+    }
+
     fn public_key(&self, py: pyo3::Python<'_>) -> CryptographyResult<ECPublicKey> {
         let orig_ec = self.pkey.ec_key().unwrap();
         let ec = openssl::ec::EcKey::from_public_key(orig_ec.group(), orig_ec.public_key())?;
@@ -511,6 +569,54 @@ impl ECPublicKey {
         }
 
         Ok(())
+    }
+
+    #[pyo3(signature = (plaintext, *, mode="der"))]
+    fn encrypt<'p>(
+        &self,
+        py: pyo3::Python<'p>,
+        plaintext: CffiBuf<'_>,
+        mode: &str,
+    ) -> CryptographyResult<pyo3::Bound<'p, pyo3::types::PyBytes>> {
+        #[cfg(not(any(CRYPTOGRAPHY_IS_BORINGSSL, CRYPTOGRAPHY_IS_AWSLC)))]
+        {
+            let curve_name = self
+                .curve
+                .bind(py)
+                .getattr(pyo3::intern!(py, "name"))?
+                .extract::<pyo3::pybacked::PyBackedStr>()?;
+            if &*curve_name == "sm2" {
+                let sm2_mode = Sm2CipherMode::parse(mode)?;
+                let pt_bytes = plaintext.as_bytes();
+                if pt_bytes.is_empty() {
+                    return Err(CryptographyError::from(
+                        pyo3::exceptions::PyValueError::new_err(
+                            "Plaintext must not be empty for SM2 encryption",
+                        ),
+                    ));
+                }
+                let der_ct = py.detach(|| -> Result<Vec<u8>, openssl::error::ErrorStack> {
+                    let mut encrypter = openssl::pkey_ctx::PkeyCtx::new(&self.pkey)?;
+                    encrypter.encrypt_init()?;
+                    let mut out = vec![];
+                    encrypter.encrypt_to_vec(pt_bytes, &mut out)?;
+                    Ok(out)
+                })?;
+                let ciphertext = match sm2_mode {
+                    Sm2CipherMode::Der => der_ct,
+                    Sm2CipherMode::C1C3C2 => sm2_der_to_raw(&der_ct, true)?,
+                    Sm2CipherMode::C1C2C3 => sm2_der_to_raw(&der_ct, false)?,
+                };
+                return Ok(pyo3::types::PyBytes::new(py, &ciphertext));
+            }
+        }
+        let _ = mode;
+        Err(CryptographyError::from(
+            exceptions::UnsupportedAlgorithm::new_err((
+                "Elliptic curve encryption is only supported for SM2",
+                exceptions::Reasons::UNSUPPORTED_PUBLIC_KEY_ALGORITHM,
+            )),
+        ))
     }
 
     fn public_numbers(
@@ -917,6 +1023,137 @@ unsafe fn sm2_evp_digest_verify(
         let _ = openssl::error::ErrorStack::get();
     }
     Ok(ret == 1)
+}
+
+#[cfg(not(any(CRYPTOGRAPHY_IS_BORINGSSL, CRYPTOGRAPHY_IS_AWSLC)))]
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Sm2CipherMode {
+    Der,
+    C1C3C2,
+    C1C2C3,
+}
+
+#[cfg(not(any(CRYPTOGRAPHY_IS_BORINGSSL, CRYPTOGRAPHY_IS_AWSLC)))]
+impl Sm2CipherMode {
+    fn parse(mode: &str) -> CryptographyResult<Self> {
+        match mode.to_ascii_lowercase().as_str() {
+            "der" => Ok(Self::Der),
+            "c1c3c2" => Ok(Self::C1C3C2),
+            "c1c2c3" => Ok(Self::C1C2C3),
+            _ => Err(CryptographyError::from(
+                pyo3::exceptions::PyValueError::new_err(
+                    "mode must be 'der', 'c1c3c2', or 'c1c2c3'",
+                ),
+            )),
+        }
+    }
+}
+
+#[cfg(not(any(CRYPTOGRAPHY_IS_BORINGSSL, CRYPTOGRAPHY_IS_AWSLC)))]
+#[derive(asn1::Asn1Read, asn1::Asn1Write)]
+struct Sm2Ciphertext<'a> {
+    x: asn1::BigUint<'a>,
+    y: asn1::BigUint<'a>,
+    hash: &'a [u8],
+    cipher_text: &'a [u8],
+}
+
+#[cfg(not(any(CRYPTOGRAPHY_IS_BORINGSSL, CRYPTOGRAPHY_IS_AWSLC)))]
+fn sm2_coord_to_32_bytes(bu: asn1::BigUint<'_>) -> Result<[u8; 32], CryptographyError> {
+    let mut b = bu.as_bytes();
+    while b.len() > 32 && b[0] == 0 {
+        b = &b[1..];
+    }
+    if b.len() > 32 {
+        return Err(CryptographyError::from(
+            pyo3::exceptions::PyValueError::new_err("Invalid SM2 ciphertext coordinate length"),
+        ));
+    }
+    let mut out = [0u8; 32];
+    out[32 - b.len()..].copy_from_slice(b);
+    Ok(out)
+}
+
+#[cfg(not(any(CRYPTOGRAPHY_IS_BORINGSSL, CRYPTOGRAPHY_IS_AWSLC)))]
+fn sm2_coord_to_asn1_bytes(coord: &[u8]) -> Vec<u8> {
+    let trimmed = match coord.iter().position(|&b| b != 0) {
+        Some(idx) => &coord[idx..],
+        None => &[0u8],
+    };
+    if trimmed[0] & 0x80 != 0 {
+        let mut out = Vec::with_capacity(trimmed.len() + 1);
+        out.push(0x00);
+        out.extend_from_slice(trimmed);
+        out
+    } else {
+        trimmed.to_vec()
+    }
+}
+
+#[cfg(not(any(CRYPTOGRAPHY_IS_BORINGSSL, CRYPTOGRAPHY_IS_AWSLC)))]
+fn sm2_der_to_raw(der: &[u8], c1c3c2: bool) -> CryptographyResult<Vec<u8>> {
+    let parsed: Sm2Ciphertext<'_> = asn1::parse_single(der).map_err(|_| {
+        pyo3::exceptions::PyValueError::new_err("Failed to parse SM2 DER ciphertext")
+    })?;
+    if parsed.hash.len() != 32 {
+        return Err(CryptographyError::from(
+            pyo3::exceptions::PyValueError::new_err("Invalid SM2 ciphertext C3 hash length"),
+        ));
+    }
+    let x = sm2_coord_to_32_bytes(parsed.x)?;
+    let y = sm2_coord_to_32_bytes(parsed.y)?;
+    let mut out = Vec::with_capacity(1 + 64 + 32 + parsed.cipher_text.len());
+    out.push(0x04);
+    out.extend_from_slice(&x);
+    out.extend_from_slice(&y);
+    if c1c3c2 {
+        out.extend_from_slice(parsed.hash);
+        out.extend_from_slice(parsed.cipher_text);
+    } else {
+        out.extend_from_slice(parsed.cipher_text);
+        out.extend_from_slice(parsed.hash);
+    }
+    Ok(out)
+}
+
+#[cfg(not(any(CRYPTOGRAPHY_IS_BORINGSSL, CRYPTOGRAPHY_IS_AWSLC)))]
+fn sm2_raw_body_to_der(body: &[u8], c1c3c2: bool) -> Result<Vec<u8>, CryptographyError> {
+    if body.len() < 97 {
+        return Err(CryptographyError::from(
+            pyo3::exceptions::PyValueError::new_err("Decryption failed."),
+        ));
+    }
+    let x_bytes = sm2_coord_to_asn1_bytes(&body[0..32]);
+    let y_bytes = sm2_coord_to_asn1_bytes(&body[32..64]);
+    let (hash, cipher_text) = if c1c3c2 {
+        (&body[64..96], &body[96..])
+    } else {
+        (&body[body.len() - 32..], &body[64..body.len() - 32])
+    };
+    let ct = Sm2Ciphertext {
+        x: asn1::BigUint::new(&x_bytes).unwrap(),
+        y: asn1::BigUint::new(&y_bytes).unwrap(),
+        hash,
+        cipher_text,
+    };
+    Ok(asn1::write_single(&ct)?)
+}
+
+#[cfg(not(any(CRYPTOGRAPHY_IS_BORINGSSL, CRYPTOGRAPHY_IS_AWSLC)))]
+fn sm2_raw_candidates_to_der(raw: &[u8], c1c3c2: bool) -> CryptographyResult<Vec<Vec<u8>>> {
+    let mut out = Vec::new();
+    if raw.first() == Some(&0x04) && raw.len() >= 98 {
+        out.push(sm2_raw_body_to_der(&raw[1..], c1c3c2)?);
+    }
+    if raw.len() >= 97 {
+        out.push(sm2_raw_body_to_der(raw, c1c3c2)?);
+    }
+    if out.is_empty() {
+        return Err(CryptographyError::from(
+            pyo3::exceptions::PyValueError::new_err("Decryption failed."),
+        ));
+    }
+    Ok(out)
 }
 
 #[pyo3::pymodule(gil_used = false)]

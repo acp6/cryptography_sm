@@ -2,10 +2,54 @@
 // 2.0, and the BSD License. See the LICENSE file in the root of this repository
 // for complete details.
 
+#[cfg(CRYPTOGRAPHY_OPENSSL_320_OR_GREATER)]
+use foreign_types_shared::ForeignTypeRef;
+
 use crate::backend::utils;
 use crate::buf::CffiBuf;
 use crate::error::{CryptographyError, CryptographyResult};
 use crate::exceptions;
+
+const MAX_CONTEXT_BYTES: usize = 255;
+
+#[cfg(CRYPTOGRAPHY_OPENSSL_320_OR_GREATER)]
+extern "C" {
+    fn OSSL_PARAM_construct_utf8_string(
+        key: *const std::ffi::c_char,
+        buf: *mut std::ffi::c_char,
+        bsize: usize,
+    ) -> openssl_sys::OSSL_PARAM;
+}
+
+#[cfg(CRYPTOGRAPHY_OPENSSL_320_OR_GREATER)]
+fn set_ed25519_params<T>(
+    pkey_ctx: &mut openssl::pkey_ctx::PkeyCtxRef<T>,
+    instance: &std::ffi::CStr,
+    context: Option<&[u8]>,
+) -> CryptographyResult<()> {
+    unsafe {
+        let mut params = [
+            OSSL_PARAM_construct_utf8_string(
+                c"instance".as_ptr(),
+                instance.as_ptr() as *mut std::ffi::c_char,
+                0,
+            ),
+            openssl_sys::OSSL_PARAM_construct_end(),
+            openssl_sys::OSSL_PARAM_construct_end(),
+        ];
+        if let Some(ctx) = context {
+            params[1] = openssl_sys::OSSL_PARAM_construct_octet_string(
+                c"context-string".as_ptr(),
+                ctx.as_ptr() as *mut std::ffi::c_void,
+                ctx.len(),
+            );
+        }
+        if openssl_sys::EVP_PKEY_CTX_set_params(pkey_ctx.as_ptr(), params.as_ptr()) != 1 {
+            return Err(CryptographyError::from(openssl::error::ErrorStack::get()));
+        }
+    }
+    Ok(())
+}
 
 #[pyo3::pyclass(frozen, module = "cryptography.hazmat.bindings._rust.openssl.ed25519")]
 pub(crate) struct Ed25519PrivateKey {
@@ -67,21 +111,69 @@ fn from_public_bytes(data: &[u8]) -> pyo3::PyResult<Ed25519PublicKey> {
 #[pyo3::pymethods]
 // NO-COVERAGE-END
 impl Ed25519PrivateKey {
+    #[pyo3(signature = (data, *, prehashed=false, context=None))]
     fn sign<'p>(
         &self,
         py: pyo3::Python<'p>,
         data: CffiBuf<'_>,
+        prehashed: bool,
+        context: Option<CffiBuf<'_>>,
     ) -> CryptographyResult<pyo3::Bound<'p, pyo3::types::PyBytes>> {
-        let mut signer = openssl::sign::Signer::new_without_digest(&self.pkey)?;
-        let len = signer.len()?;
-        let data_bytes = data.as_bytes();
-        Ok(pyo3::types::PyBytes::new_with(py, len, |b| {
-            let n = py
-                .detach(|| signer.sign_oneshot(b, data_bytes))
-                .map_err(CryptographyError::from)?;
-            assert_eq!(n, b.len());
-            Ok(())
-        })?)
+        if let Some(ref ctx) = context {
+            if ctx.as_bytes().len() > MAX_CONTEXT_BYTES {
+                return Err(CryptographyError::from(
+                    pyo3::exceptions::PyValueError::new_err("Context must be at most 255 bytes"),
+                ));
+            }
+            if !prehashed && ctx.as_bytes().is_empty() {
+                return Err(CryptographyError::from(
+                    pyo3::exceptions::PyValueError::new_err(
+                        "Ed25519ctx requires a non-empty context",
+                    ),
+                ));
+            }
+        }
+        if !prehashed && context.is_none() {
+            let mut signer = openssl::sign::Signer::new_without_digest(&self.pkey)?;
+            let len = signer.len()?;
+            let data_bytes = data.as_bytes();
+            return Ok(pyo3::types::PyBytes::new_with(py, len, |b| {
+                let n = py
+                    .detach(|| signer.sign_oneshot(b, data_bytes))
+                    .map_err(CryptographyError::from)?;
+                assert_eq!(n, b.len());
+                Ok(())
+            })?);
+        }
+
+        #[cfg(CRYPTOGRAPHY_OPENSSL_320_OR_GREATER)]
+        {
+            let instance = if prehashed {
+                c"Ed25519ph"
+            } else {
+                c"Ed25519ctx"
+            };
+            let ctx_bytes = context.as_ref().map(|c| c.as_bytes());
+            let data_bytes = data.as_bytes();
+            let sig = py.detach(|| -> CryptographyResult<Vec<u8>> {
+                let mut md_ctx = openssl::md_ctx::MdCtx::new()?;
+                let pkey_ctx = md_ctx.digest_sign_init(None, &self.pkey)?;
+                set_ed25519_params(pkey_ctx, instance, ctx_bytes)?;
+                let mut sig = vec![];
+                md_ctx.digest_sign_to_vec(data_bytes, &mut sig)?;
+                Ok(sig)
+            })?;
+            Ok(pyo3::types::PyBytes::new(py, &sig))
+        }
+        #[cfg(not(CRYPTOGRAPHY_OPENSSL_320_OR_GREATER))]
+        {
+            Err(CryptographyError::from(
+                exceptions::UnsupportedAlgorithm::new_err((
+                    "Ed25519ph and Ed25519ctx require OpenSSL 3.2 or greater",
+                    exceptions::Reasons::UNSUPPORTED_PUBLIC_KEY_ALGORITHM,
+                )),
+            ))
+        }
     }
 
     fn public_key(&self) -> CryptographyResult<Ed25519PublicKey> {
@@ -135,18 +227,63 @@ impl Ed25519PrivateKey {
 
 #[pyo3::pymethods]
 impl Ed25519PublicKey {
+    #[pyo3(signature = (signature, data, *, prehashed=false, context=None))]
     fn verify(
         &self,
         py: pyo3::Python<'_>,
         signature: CffiBuf<'_>,
         data: CffiBuf<'_>,
+        prehashed: bool,
+        context: Option<CffiBuf<'_>>,
     ) -> CryptographyResult<()> {
-        let mut verifier = openssl::sign::Verifier::new_without_digest(&self.pkey)?;
-        let sig_bytes = signature.as_bytes();
-        let data_bytes = data.as_bytes();
-        let valid = py
-            .detach(|| verifier.verify_oneshot(sig_bytes, data_bytes))
-            .unwrap_or(false);
+        if let Some(ref ctx) = context {
+            if ctx.as_bytes().len() > MAX_CONTEXT_BYTES {
+                return Err(CryptographyError::from(
+                    pyo3::exceptions::PyValueError::new_err("Context must be at most 255 bytes"),
+                ));
+            }
+            if !prehashed && ctx.as_bytes().is_empty() {
+                return Err(CryptographyError::from(
+                    pyo3::exceptions::PyValueError::new_err(
+                        "Ed25519ctx requires a non-empty context",
+                    ),
+                ));
+            }
+        }
+        let valid = if !prehashed && context.is_none() {
+            let mut verifier = openssl::sign::Verifier::new_without_digest(&self.pkey)?;
+            let sig_bytes = signature.as_bytes();
+            let data_bytes = data.as_bytes();
+            py.detach(|| verifier.verify_oneshot(sig_bytes, data_bytes))
+                .unwrap_or(false)
+        } else {
+            #[cfg(CRYPTOGRAPHY_OPENSSL_320_OR_GREATER)]
+            {
+                let instance = if prehashed {
+                    c"Ed25519ph"
+                } else {
+                    c"Ed25519ctx"
+                };
+                let ctx_bytes = context.as_ref().map(|c| c.as_bytes());
+                let sig_bytes = signature.as_bytes();
+                let data_bytes = data.as_bytes();
+                py.detach(|| -> CryptographyResult<bool> {
+                    let mut md_ctx = openssl::md_ctx::MdCtx::new()?;
+                    let pkey_ctx = md_ctx.digest_verify_init(None, &self.pkey)?;
+                    set_ed25519_params(pkey_ctx, instance, ctx_bytes)?;
+                    Ok(md_ctx.digest_verify(data_bytes, sig_bytes).unwrap_or(false))
+                })?
+            }
+            #[cfg(not(CRYPTOGRAPHY_OPENSSL_320_OR_GREATER))]
+            {
+                return Err(CryptographyError::from(
+                    exceptions::UnsupportedAlgorithm::new_err((
+                        "Ed25519ph and Ed25519ctx require OpenSSL 3.2 or greater",
+                        exceptions::Reasons::UNSUPPORTED_PUBLIC_KEY_ALGORITHM,
+                    )),
+                ));
+            }
+        };
 
         if !valid {
             return Err(CryptographyError::from(

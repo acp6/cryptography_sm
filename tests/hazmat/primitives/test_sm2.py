@@ -1072,3 +1072,73 @@ class TestSM2GMTCompliance:
             resp.signature_algorithm_oid.dotted_string
             == "1.2.156.10197.1.501"
         )
+
+
+class TestSM2EncryptDecrypt:
+    def test_sm2_encrypt_decrypt_roundtrip(self):
+        private_key = ec.generate_private_key(ec.SM2())
+        public_key = private_key.public_key()
+        for plaintext in (b"hello SM2", b"\x00\x01\x02\xff", b"A" * 1024):
+            ciphertext = public_key.encrypt(plaintext)
+            assert ciphertext[0] == 0x30  # ASN.1 DER SEQUENCE
+            assert private_key.decrypt(ciphertext) == plaintext
+
+    def test_sm2_decrypt_tampered_ciphertext_fails(self):
+        private_key = ec.generate_private_key(ec.SM2())
+        ciphertext = bytearray(private_key.public_key().encrypt(b"secret"))
+        ciphertext[-1] ^= 0x01
+        with pytest.raises(ValueError):
+            private_key.decrypt(bytes(ciphertext))
+
+    def test_sm2_decrypt_wrong_key_fails(self):
+        key1 = ec.generate_private_key(ec.SM2())
+        key2 = ec.generate_private_key(ec.SM2())
+        ciphertext = key1.public_key().encrypt(b"secret")
+        with pytest.raises(ValueError):
+            key2.decrypt(ciphertext)
+
+    def test_non_sm2_encrypt_decrypt_unsupported(self):
+        from cryptography.exceptions import UnsupportedAlgorithm
+
+        p256 = ec.generate_private_key(ec.SECP256R1())
+        with pytest.raises(UnsupportedAlgorithm):
+            p256.public_key().encrypt(b"abc")
+        with pytest.raises(UnsupportedAlgorithm):
+            p256.decrypt(b"abc")
+
+    @pytest.mark.parametrize("mode", ["der", "c1c3c2", "c1c2c3"])
+    def test_sm2_encrypt_decrypt_modes(self, mode):
+        private_key = ec.generate_private_key(ec.SM2())
+        public_key = private_key.public_key()
+        pt = b"hello SM2 ciphertext modes!"
+        ct = public_key.encrypt(pt, mode=mode)
+        if mode == "der":
+            assert ct[0] == 0x30
+        else:
+            assert ct[0] == 0x04
+            assert len(ct) == 1 + 64 + 32 + len(pt)
+            # Also verify unprefixed raw ciphertext (without leading 0x04)
+            assert private_key.decrypt(ct[1:], mode=mode) == pt
+        assert private_key.decrypt(ct, mode=mode) == pt
+
+    def test_sm2_c1c3c2_c1c2c3_cross_conversion(self):
+        private_key = ec.generate_private_key(ec.SM2())
+        pt = b"cross format check"
+        ct_c1c3c2 = private_key.public_key().encrypt(pt, mode="c1c3c2")
+        # Rearrange 04 || C1(64) || C3(32) || C2 -> 04 || C1(64) || C2 || C3(32)
+        c1 = ct_c1c3c2[:65]
+        c3 = ct_c1c3c2[65:97]
+        c2 = ct_c1c3c2[97:]
+        ct_c1c2c3 = c1 + c2 + c3
+        assert private_key.decrypt(ct_c1c2c3, mode="c1c2c3") == pt
+
+    def test_sm2_encrypt_empty_plaintext_and_invalid_mode(self):
+        private_key = ec.generate_private_key(ec.SM2())
+        with pytest.raises(ValueError, match="empty"):
+            private_key.public_key().encrypt(b"")
+        with pytest.raises(ValueError, match="Decryption failed"):
+            private_key.decrypt(b"")
+        with pytest.raises(ValueError, match="mode must be"):
+            private_key.public_key().encrypt(b"abc", mode="unknown")
+        with pytest.raises(ValueError, match="mode must be"):
+            private_key.decrypt(b"abc", mode="unknown")
